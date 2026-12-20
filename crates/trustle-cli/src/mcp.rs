@@ -19,7 +19,7 @@ const TOOLS: [(&str, &str, &str); 8] = [
     (
         "prove_design",
         "prove",
-        "指定したワーカーで証明用のひな形を検査する。fake は模擬実行",
+        "本家 Rattle で契約を証明する。Lean はひな形の検査、fake は模擬実行",
     ),
     (
         "simulate_design",

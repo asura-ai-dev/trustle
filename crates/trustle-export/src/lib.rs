@@ -172,7 +172,7 @@ fn runtime(m: &SpecIr, e: &Expr) -> String {
 
 fn rattle(m: &SpecIr) -> Files {
     let mut specs = String::from(
-        "-- Template only. Check with Rattle and discharge the proof obligations.
+        "-- Automatic proofs in proofs/Lib.antt. Verify with Rattle before relying on these contracts.
 from Prim.Native.Nat use ℕ
 from native.Bool use eqb
 from RattleIntegers.Integer use ℤ, pos, ◌+ℤ◌, ◌-ℤ◌, eqb_ℤ, leb_ℤ, ltb_ℤ
@@ -182,7 +182,7 @@ from std.Path use ◌≡◌
 ",
     );
     let mut rt = String::from(
-        "// Template only. Run Rattle and supply proofs before relying on these contracts.
+        "// Automatic proofs in proofs/Lib.antt. Verify with Rattle before relying on these contracts.
 // Contracts see the mathematical models directly: u64 ↦ ℕ, i64 ↦ ℤ, bool ↦ Bool.
 // Reachability goals are predicates only. A witness is still required.
 ",
@@ -316,6 +316,7 @@ from std.Path use ◌≡◌
     Files::from([
         ("src/lib.rt".into(),rt),
         ("specs/Lib.antt".into(),specs),
+        ("proofs/Lib.antt".into(), "-- Default automatic tactic for Trustle-generated obligations.\npub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n".into()),
         ("BUILD.bazel".into(),"load(\"@rattle//bazel:rules.bzl\", \"rattle_library\")\nrattle_library(name = \"trustle\", deps = [\"@rattle//library/std\"])\n".into())
     ])
 }
@@ -335,6 +336,9 @@ fn deterministic() {
     }
     let r = rattle(&m);
     assert_eq!(r, rattle(&m));
+    assert!(r["proofs/Lib.antt"]
+        .contains("pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic"));
+    assert!(r["BUILD.bazel"].contains("@rattle//"));
     assert!(r["specs/Lib.antt"].contains("inv_no_login_when_max_fail"));
     assert!(r["src/lib.rt"]
         .contains("ensures { specs.inv_locked_means_three_fails result.loc result.v_fail_count }"));

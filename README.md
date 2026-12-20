@@ -27,7 +27,7 @@ target/debug/trustle explain examples/login-lock.trustle --format md
 target/debug/trustle mcp --file examples/login-lock.trustle
 ```
 
-MCP は標準入出力と `serve` の `POST /mcp` に対応します。標準入出力の `preview_url` は MCP プロセスの稼働中に有効です。CLI は成功時に 0、設計エラー・探索打ち切りで 1、設定エラーで 2、外部コマンドの失敗で 3 を返します。警告も失敗にするには `check --strict` を使います。
+MCP は標準入出力と `serve` の `POST /mcp` に対応します。標準入出力の `preview_url` は MCP プロセスの稼働中に有効です。CLI は成功時に 0、設計エラー・探索打ち切り・証明失敗で 1、引数などの設定エラーで 2、ワーカーの設定漏れ・接続障害・タイムアウトで 3 を返します。警告も失敗にするには `check --strict` を使います。
 
 手元のビルドをインストールする場合は `TRUSTLE_BINARY="$PWD/target/debug/trustle" sh tools/install.sh` を実行します。バイナリの既定の配置先は `~/.local/bin` です。同梱スキルの配置先は `skill install --help` で確認できます。
 
@@ -35,8 +35,22 @@ MCP は標準入出力と `serve` の `POST /mcp` に対応します。標準入
 
 - 状態と変数の組み合わせを幅優先で調べます。変数の更新は同時です。同じ操作に複数の行き先がある場合、全探索ではすべてを調べます。手動操作では `enabled` の `transition` を使って `@番号` でも選べます。
 - `reachable` は一度でも条件を満たすかを調べます。例題の `can_recover` はログイン状態への到達だけを表します。ロック解除後に限定して調べるには、ロックされた履歴を変数で持たせます。
-- `export --target lean` の定理は `sorry` を含むひな形です。`--target rattle` は [Rattle の契約](https://github.com/anthropics/rattle/blob/main/rattle/docs/GUIDE.md) と AnTT のひな形を生成します。利用環境に合わせた import と証明の補完が必要です。
-- `prove` の既定は `fake` で、設計の探索だけを行います。`local` では PATH 上の lean / rattle、`docker` では `TRUSTLE_DOCKER_IMAGE`、`ssh` では `TRUSTLE_SSH_HOST` を使います。外部コマンドが成功しても、ひな形の処理だけでは証明済みになりません。`doctor --json` で環境を確認できます。
+- `export --target lean` の定理は `sorry` を含むひな形です。`--target rattle` は [Rattle の契約](https://github.com/anthropics/rattle/blob/main/rattle/docs/GUIDE.md) と AnTT の仕様、自動証明用の `proofs/Lib.antt` を生成します。生成だけでは未証明です。
+- `prove` の既定は `fake` で、設計の探索だけを行います。Lean や単体の `rattle build` でひな形を処理しても `proved` は `false` です。
+
+### 本家 Rattle で証明する
+
+SSH 先の `/opt/trustle-rattle` に Docker Compose の `docker-compose.yml` と、ビルド済みの `rattle-prebuilt` サービスを用意します。生成したコードと仕様が送られるため、信頼できる接続先を指定してください。
+
+```sh
+export TRUSTLE_SSH_HOST=user@your-host
+trustle doctor --json
+trustle prove examples/login-lock.trustle --target rattle --worker ssh --json
+```
+
+Compose の場所は `TRUSTLE_RATTLE_COMPOSE_DIR`（絶対パス）、証明の制限時間は `TRUSTLE_RATTLE_TIMEOUT_SECS`（既定 180 秒、1〜1800 秒）で変更できます。`local` と `docker`（`TRUSTLE_DOCKER_IMAGE`）でも、実行先の `/opt/rattle/rattle` に本家のソースと Bazel の実行環境があれば証明できます。
+
+`PROVED` は生成した各関数の契約・範囲・不変条件が証明できたことを示します。`reachable` の証明や本番アプリの動作は対象外です。`PROOF_FAILED`（E301）なら関数と証明できなかった条件を、`WORKER_ERROR` なら実行環境を確認してください。
 
 ## テストとブラウザ単体版
 

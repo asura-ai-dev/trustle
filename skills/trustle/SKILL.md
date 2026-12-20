@@ -26,5 +26,6 @@ description: "非エンジニアの要望を状態遷移と守る条件に落と
 ## 守ること
 
 - 結果には必ず **確認できたこと（`verified`）** と **まだ確認していないこと（`not_verified`）** を正直に添える。
+- 本家 Rattle で証明するときは、接続先を確認して `prove_design`（`target=rattle`、`worker=ssh`）を使う。`proved: true` でも `reachable` と本番環境の動作は証明の対象外。`E301` は証明できなかった条件、`WORKER` は実行環境を確認する。
 - 探索が上限に達した（`incomplete`）ときは「抜け道なし」と言わない。
 - 人への説明に `.trustle` の記号や内部 ID を並べず、日本語ラベルで話す。
