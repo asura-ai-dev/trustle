@@ -1,0 +1,54 @@
+model login_lock "ログインと3回失敗ロック"
+
+states {
+  logged_out "未ログイン",
+  logged_in  "ログイン中",
+  locked     "ロック中"
+}
+
+initial logged_out
+
+var fail_count: int(0..3) = 0 "連続失敗回数"
+
+on password_ok "正しいパスワードを入力"
+  from logged_out
+  when fail_count < 3
+  -> logged_in
+  do fail_count = 0
+
+on password_ng "パスワードを間違える"
+  from logged_out
+  when fail_count < 2
+  -> logged_out
+  do fail_count = fail_count + 1
+
+on password_ng_lock "3回目のパスワード間違い"
+  from logged_out
+  when fail_count == 2
+  -> locked
+  do fail_count = 3
+
+on logout "ログアウトする"
+  from logged_in
+  -> logged_out
+  do fail_count = 0
+
+on admin_unlock "管理者がロック解除する"
+  from locked
+  -> logged_out
+  do fail_count = 0
+
+invariant no_login_when_max_fail "3回失敗した状態ではログイン中にならない":
+  fail_count == 3 => state != logged_in
+
+invariant locked_means_three_fails "ロック中は必ず失敗回数3である":
+  state == locked => fail_count == 3
+
+reachable can_login "ログイン中に到達できる":
+  state == logged_in
+
+reachable can_recover "ロック後に再びログインできる":
+  state == logged_in
+on reset_password "パスワード再設定で自動ログイン"
+  from locked
+  -> logged_in

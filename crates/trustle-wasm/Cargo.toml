@@ -1,0 +1,12 @@
+[package]
+name = "trustle-wasm"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib","rlib"]
+
+[dependencies]
+trustle-core = { path = "../trustle-core" }
+trustle-check = { path = "../trustle-check" }
+serde_json.workspace = true

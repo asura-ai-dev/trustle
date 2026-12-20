@@ -1,0 +1,166 @@
+use crate::service::*;
+use serde_json::{json, Value};
+use std::io::{self, BufRead, Write};
+
+const TOOLS: [(&str, &str, &str); 8] = [
+    ("get_spec", "spec", "設計の書き方と中間表現のスキーマを読む"),
+    (
+        "get_example",
+        "examples",
+        "例題の一覧、または name で指定した例題を読む",
+    ),
+    ("explain_design", "explain", "設計を日本語に訳す"),
+    (
+        "export_formal",
+        "export",
+        "Lean / Rattle のひな形を生成する",
+    ),
+    ("check_design", "check", "全通りを調べ最短の抜け道を返す"),
+    (
+        "prove_design",
+        "prove",
+        "指定したワーカーで証明用のひな形を検査する。fake は模擬実行",
+    ),
+    (
+        "simulate_design",
+        "simulate",
+        "順番に操作して各時点の状態を返す",
+    ),
+    (
+        "preview_url",
+        "preview",
+        "人が開ける設計の確認用リンクを発行する",
+    ),
+];
+const PROMPT: &str = "design_from_plain_japanese";
+fn tools(default: bool) -> Value {
+    Value::Array(TOOLS.map(|(name,action,description)|{
+    let mut props=json!({});let mut required=vec![];
+    if !matches!(action,"spec"|"examples"){
+        props["source"]=json!({"type":"string","description":"設計テキスト"});
+        if !default{required.push("source")}
+    }
+    match action{
+        "examples"=>props["name"]=json!({"type":"string","enum":EXAMPLES.map(|v|v.0)}),
+        "check"=>{for (k,max) in API_LIMITS {props[k]=json!({"type":"integer","minimum":0,"maximum":max})}props["strict"]=json!({"type":"boolean"})}
+        "simulate"=>props["events"]=json!({"type":"array","items":{"type":"string"}}),
+        "export"|"prove"=>{
+            props["target"]=json!({"type":"string","enum":["lean","rattle"]});
+            if action=="prove"{props["worker"]=json!({"type":"string","enum":["fake","local","docker","ssh"]})}
+        }
+        _=>()
+    }
+    json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":props,"required":required,"additionalProperties":false}})
+ }).into())
+}
+fn resources() -> Vec<Value> {
+    let mut list = vec![json!({"uri":"trustle://spec","name":"spec","mimeType":"text/plain"})];
+    for (name, _) in EXAMPLES {
+        list.push(
+            json!({"uri":format!("trustle://examples/{name}"),"name":name,"mimeType":"text/plain"}),
+        )
+    }
+    list
+}
+pub enum Source<'a> {
+    Snapshot(&'a str),
+    File(&'a std::path::Path),
+}
+pub fn rpc(bytes: &[u8], source: Option<Source<'_>>, base: &str) -> Option<Value> {
+    let fail = |id: &Value, code: i32, msg: &str| {
+        Some(
+            json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":msg,"data":{"hint_for_ai":"tools/list と引数の型を確認してください"}}}),
+        )
+    };
+    let Some(v) = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+    else {
+        return fail(&Value::Null, -32700, "Parse error");
+    };
+    let id = &v["id"];
+    if v["jsonrpc"] != "2.0" || !v["method"].is_string() {
+        return fail(id, -32600, "Invalid Request");
+    }
+    v.get("id")?;
+    let p = &v["params"];
+    let result = match v["method"].as_str()? {
+        "initialize" => {
+            let ver = p["protocolVersion"]
+                .as_str()
+                .filter(|v| {
+                    matches!(
+                        *v,
+                        "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25"
+                    )
+                })
+                .unwrap_or("2025-06-18");
+            json!({"protocolVersion":ver,"capabilities":{"tools":{},"resources":{},"prompts":{}},"serverInfo":{"name":"trustle","version":env!("CARGO_PKG_VERSION")}})
+        }
+        "ping" => json!({}),
+        "tools/list" => json!({"tools":tools(source.is_some())}),
+        "tools/call" => {
+            let Some((_, action, _)) = TOOLS.iter().find(|(n, _, _)| p["name"] == *n) else {
+                return fail(id, -32602, "Unknown tool");
+            };
+            let empty = json!({});
+            let args = p.get("arguments").unwrap_or(&empty);
+            let r = match source {
+                Some(Source::File(path))
+                    if args.get("source").is_none() && !matches!(*action, "spec" | "examples") =>
+                {
+                    match crate::read(path) {
+                        Ok(src) => api(action, args, Some(&src), base),
+                        Err(e) => config(&e.to_string()),
+                    }
+                }
+                Some(Source::Snapshot(src)) => api(action, args, Some(src), base),
+                _ => api(action, args, None, base),
+            };
+            let text = if *action == "spec" {
+                r["data"]["text"].as_str().unwrap().to_string()
+            } else {
+                r.to_string()
+            };
+            json!({"content":[{"type":"text","text":text}],"structuredContent":r,"isError":r["ok"]==false})
+        }
+        "resources/list" => json!({"resources":resources()}),
+        "resources/templates/list" => json!({"resourceTemplates":[]}),
+        "resources/read" => {
+            let Some(i) = resources().iter().position(|r| r["uri"] == p["uri"]) else {
+                return fail(id, -32002, "Resource not found");
+            };
+            let text = if i == 0 {
+                trustle_core::SPEC
+            } else {
+                EXAMPLES[i - 1].1
+            };
+            json!({"contents":[{"uri":p["uri"],"mimeType":"text/plain","text":text}]})
+        }
+        "prompts/list" => {
+            json!({"prompts":[{"name":PROMPT,"description":"日本語の要望から設計を検証する","arguments":[{"name":"request","required":true}]}]})
+        }
+        "prompts/get" if p["name"] == PROMPT => {
+            let Some(request) = p["arguments"]["request"].as_str() else {
+                return fail(id, -32602, "request is required");
+            };
+            json!({"messages":[{"role":"user","content":{"type":"text","text":format!("get_spec を読み、次の要望を設計にして check_design で抜け道を修正してください。業務判断は人に確認し、explain_design と preview_url で確認済み・未確認の範囲も伝えてください。要望は「{request}」です。")}}]})
+        }
+        "prompts/get" => return fail(id, -32602, "Unknown prompt"),
+        _ => return fail(id, -32601, "Method not found"),
+    };
+    Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+}
+pub fn stdio(file: Option<std::path::PathBuf>, base: String) -> io::Result<()> {
+    let mut input = io::stdin().lock();
+    let mut out = io::stdout().lock();
+    let mut buf = Vec::new();
+    while input.read_until(b'\n', &mut buf)? != 0 {
+        if let Some(v) = rpc(&buf, file.as_deref().map(Source::File), &base) {
+            writeln!(out, "{v}")?;
+            out.flush()?;
+        }
+        buf.clear();
+    }
+    Ok(())
+}

@@ -1,0 +1,8 @@
+[package]
+name = "trustle-export"
+version.workspace = true
+edition.workspace = true
+
+
+[dependencies]
+trustle-core = { path = "../trustle-core" }

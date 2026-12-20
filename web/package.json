@@ -1,0 +1,16 @@
+{
+  "name": "trustle-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "build:static": "cargo build --release -p trustle-wasm --target wasm32-unknown-unknown && tsc --noEmit && vite build --mode static --outDir dist-static && cp ../target/wasm32-unknown-unknown/release/trustle_wasm.wasm dist-static/"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "vite": "7.3.7"
+  },
+  "dependencies": {
+    "@dagrejs/dagre": "^1.1.5"
+  }
+}

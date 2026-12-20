@@ -1,0 +1,186 @@
+import dagre from "@dagrejs/dagre";
+
+type Named = { id: string; label: string };
+export type Model = {
+  title: string;
+  states: Named[];
+  initial: string;
+  transitions: { label: string; from: string; to: string; event: string }[];
+  vars: (Named & { max: number | null })[];
+  invariants: Named[];
+};
+export type Step = {
+  rejected?: boolean;
+  step: number;
+  state: string;
+  vars: Record<string, boolean | number>;
+  transition: number | null;
+  label: string;
+  event: string;
+  enabled?: { label: string; event: string; transition: number }[];
+  violations?: string[];
+};
+export const esc = (s: string) =>
+  s
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+const clip = (s: string, n: number) =>
+  s.length > n ? s.slice(0, n - 1) + "…" : s;
+
+export function diagram(m: Model, trace: Step[], current: string) {
+  const g = new dagre.graphlib.Graph({ multigraph: true });
+  const key = (id: string) => "n_" + id;
+  g.setGraph({
+    rankdir: "LR",
+    ranksep: 88,
+    nodesep: 44,
+    edgesep: 28,
+    marginx: 16,
+    marginy: 20,
+  });
+  for (const s of m.states)
+    g.setNode(key(s.id), {
+      width: Math.max(132, Math.min(12, s.label.length) * 17 + 30),
+      height: 60,
+    });
+  const labels = m.transitions.map((t, i) => {
+    const order = trace
+      .filter((v) => v.transition === i)
+      .map((v) =>
+        v.step <= 20
+          ? String.fromCharCode(0x245f + v.step)
+          : "(" + v.step + ")",
+      );
+    const number =
+      order.length > 4 ? order[0] + "…" + order.at(-1) : order.join("");
+    const label = number + " " + clip(t.label, 18);
+    g.setEdge(
+      key(t.from),
+      key(t.to),
+      { width: label.length * 14 + 16, height: 26, labelpos: "c" },
+      String(i),
+    );
+    return { label, hot: !!number };
+  });
+  // Three states fit on a triangle when each directed pair has one edge.
+  // Keep loops on the initial state above it and reserve separate return lanes.
+  const ids = [
+    m.initial,
+    ...m.states
+      .filter((s) => s.id !== m.initial)
+      .map((s) => s.id)
+      .reverse(),
+  ];
+  const routes = m.transitions.map(
+    (t) => ids.indexOf(t.from) * 3 + ids.indexOf(t.to),
+  );
+  const compact =
+    ids.length === 3 &&
+    new Set(routes).size === routes.length &&
+    !routes.includes(4) &&
+    !routes.includes(8) &&
+    m.states.every((s) => s.label.length <= 6);
+  if (compact) {
+    const positions = [
+      [255, 100],
+      [90, 292],
+      [420, 292],
+    ];
+    positions.forEach(([x, y], i) =>
+      Object.assign(g.node(key(ids[i])), { x, y, width: 122 }),
+    );
+    const lanes: Record<number, number[][]> = {
+      0: [
+        [255, 26],
+        [220, 70],
+        [220, 26],
+        [290, 26],
+        [290, 70],
+      ],
+      1: [
+        [65, 172],
+        [194, 100],
+        [65, 100],
+        [65, 262],
+      ],
+      2: [
+        [445, 172],
+        [316, 100],
+        [445, 100],
+        [445, 262],
+      ],
+      3: [
+        [187, 212],
+        [126, 262],
+        [219, 130],
+      ],
+      6: [
+        [323, 212],
+        [384, 262],
+        [291, 130],
+      ],
+      5: [
+        [255, 287],
+        [151, 287],
+        [359, 287],
+      ],
+      7: [
+        [255, 349],
+        [420, 322],
+        [420, 349],
+        [90, 349],
+        [90, 322],
+      ],
+    };
+    for (const e of g.edges()) {
+      const [[x, y], ...points] = lanes[routes[Number(e.name)]];
+      Object.assign(g.edge(e), {
+        x,
+        y,
+        points: points.map(([x, y]) => ({ x, y })),
+      });
+    }
+  } else dagre.layout(g);
+  const { width, height } = compact
+    ? { width: 510, height: routes.includes(7) ? 385 : 346 }
+    : g.graph();
+  const paths: string[] = [],
+    tags: string[] = [];
+  for (const e of g.edges()) {
+    const { points, x, y } = g.edge(e);
+    const { label, hot } = labels[Number(e.name)];
+    const color = hot ? "#ca3c43" : "#8696aa";
+    const d = points.map((p) => p.x + "," + p.y).join(" ");
+    paths.push(
+      `<polyline points="${d}" fill="none" stroke="${color}" stroke-width="${hot ? 2.6 : 1.6}" stroke-linejoin="round" marker-end="url(#${hot ? "red" : "grey"})"/>`,
+    );
+    const text = label.trim();
+    const limit =
+      routes[Number(e.name)] === 5 || routes[Number(e.name)] === 0 ? 11 : 8;
+    const parts = Math.ceil(text.length / limit);
+    const size = Math.ceil(text.length / parts);
+    const lines =
+      compact && parts > 1
+        ? Array.from({ length: parts }, (_, i) =>
+            text.slice(i * size, (i + 1) * size),
+          )
+        : [label];
+    tags.push(
+      `<text x="${x}" y="${y + 5}" fill="${hot ? color : "#526379"}" class="edge" font-weight="${hot ? 700 : 500}"><title>${esc(m.transitions[Number(e.name)].label)}</title>${lines.map((l, i) => `<tspan x="${x}" y="${y + 5 + (i - (lines.length - 1) / 2) * 18}">${esc(l)}</tspan>`).join("")}</text>`,
+    );
+  }
+  const cards = m.states.map((s) => {
+    const { x, y, width: w } = g.node(key(s.id));
+    const hot = trace.some((v) => v.state === s.id),
+      active = current === s.id;
+    return `<g transform="translate(${x} ${y})"><title>${esc(s.label)}</title>
+      <rect x="${-w / 2}" y="-30" width="${w}" height="60" rx="12" fill="${hot ? "#fff2f1" : active ? "#e2f6f2" : "white"}" stroke="${hot ? "#ca3c43" : active ? "#08786e" : "#b7c7d5"}" stroke-width="${active ? 3.5 : 1.3}"/>
+      <text y="-3" font-size="16" font-weight="700" fill="#182f42">${esc(clip(s.label, 12))}</text>
+      <text y="17" font-size="12" fill="${active ? "#08786e" : "#627285"}">${active ? "● 現在地" : clip(s.id, 17)}</text></g>`;
+  });
+  return `<svg role="img" aria-label="状態と操作の流れ" viewBox="0 0 ${width} ${height}" style="max-width:${compact ? 620 : width!}px;min-width:${compact ? 0 : width! * 0.78}px" text-anchor="middle">
+    <defs>${["grey", "red"].map((id, i) => `<marker id="${id}" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="${i ? "#ca3c43" : "#8696aa"}"/></marker>`).join("")}</defs>
+    ${[...paths, ...tags, ...cards].join("")}</svg>`;
+}

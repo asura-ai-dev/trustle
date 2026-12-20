@@ -1,0 +1,242 @@
+mod mcp;
+mod server;
+mod service;
+mod skill;
+use clap::{Parser, Subcommand};
+use serde_json::{json, Value};
+use service::{api, config};
+use std::{fs, path::PathBuf, process::ExitCode};
+use trustle_check::{response, selftest, DEPTH, LIMIT};
+
+#[derive(Parser)]
+#[command(
+    name = "trustle",
+    version,
+    about = "設計の抜け道を調べ、人が図で確認するためのツール"
+)]
+struct Cli {
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: Cmd,
+}
+#[derive(Subcommand)]
+enum Cmd {
+    Spec {
+        #[arg(long,default_value="text",value_parser=["text","json"])]
+        format: String,
+    },
+    Check {
+        file: PathBuf,
+        #[arg(long,default_value_t=LIMIT)]
+        max_states: usize,
+        #[arg(long,default_value_t=DEPTH)]
+        max_depth: usize,
+        #[arg(long)]
+        strict: bool,
+    },
+    Simulate {
+        file: PathBuf,
+        #[arg(long, value_delimiter = ',')]
+        events: Vec<String>,
+    },
+    Explain {
+        file: PathBuf,
+        #[arg(long,default_value="text",value_parser=["text","md"])]
+        format: String,
+    },
+    Export {
+        file: PathBuf,
+        #[arg(long,value_parser=["lean","rattle"])]
+        target: String,
+        #[arg(short = 'o', long)]
+        output: Option<PathBuf>,
+    },
+    Prove {
+        file: PathBuf,
+        #[arg(long,default_value="lean",value_parser=["lean","rattle"])]
+        target: String,
+        #[arg(long,default_value="fake",value_parser=["fake","docker","local","ssh"])]
+        worker: String,
+    },
+    Selftest {
+        #[arg(long)]
+        only: Option<String>,
+    },
+    Serve {
+        file: Option<PathBuf>,
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(long, default_value_t = 3456)]
+        port: u16,
+        #[arg(long, requires = "file")]
+        watch: bool,
+    },
+    Mcp {
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    Skill {
+        #[command(subcommand)]
+        action: Skill,
+    },
+    Doctor,
+}
+#[derive(Subcommand)]
+enum Skill {
+    Print,
+    #[command(after_help = skill::HELP)]
+    Install {
+        #[arg(long,value_parser=["claude","codex","agents","project"])]
+        target: Option<String>,
+        /// 変更済みの SKILL.md も対象にする
+        #[arg(long)]
+        force: bool,
+    },
+    #[command(after_help = skill::HELP)]
+    Uninstall {
+        #[arg(long,value_parser=["claude","codex","agents","project"])]
+        target: Option<String>,
+        /// 変更済みの SKILL.md も対象にする
+        #[arg(long)]
+        force: bool,
+    },
+}
+fn read(path: &std::path::Path) -> std::io::Result<String> {
+    fs::read_to_string(path)
+        .map_err(|e| std::io::Error::new(e.kind(), format!("{} {e}", path.display())))
+}
+fn finish(r: Value, json: bool) -> ExitCode {
+    if json {
+        println!("{r}")
+    } else if let Some(s) = r["data"]["text"].as_str() {
+        print!("{s}");
+        if !s.ends_with('\n') {
+            println!()
+        }
+    } else if let Some(files) = r["data"]["files"].as_object() {
+        for (path, s) in files {
+            println!("--- {path} ---\n{}", s.as_str().unwrap())
+        }
+    } else {
+        println!("{}", serde_json::to_string_pretty(&r).unwrap())
+    }
+    ExitCode::from(if r["status"] == "worker_error" {
+        3
+    } else if r["diagnostics"][0]["code"] == "CONFIG" {
+        2
+    } else if r["ok"] == false {
+        1
+    } else {
+        0
+    })
+}
+async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let mut json = cli.json;
+    let r = match cli.command {
+        Cmd::Spec { format } => {
+            json |= format == "json";
+            api("spec", &json!({}), None, "")
+        }
+        Cmd::Check {
+            file,
+            max_states,
+            max_depth,
+            strict,
+        } => match trustle_core::parse(&read(&file)?) {
+            Ok(m) => trustle_check::check(&m, max_states, max_depth, strict),
+            Err(e) => trustle_check::syntax(e),
+        },
+        Cmd::Simulate { file, events } => api(
+            "simulate",
+            &json!({"events":events}),
+            Some(&read(&file)?),
+            "",
+        ),
+        Cmd::Explain { file, format } => {
+            let mut r = api("explain", &json!({}), Some(&read(&file)?), "");
+            if format == "md" && r["ok"] == true {
+                r["data"]["text"] = json!(format!(
+                    "# {}\n\n- {}",
+                    r["data"]["title"].as_str().unwrap(),
+                    r["data"]["text"].as_str().unwrap().replace('\n', "\n- ")
+                ))
+            }
+            r
+        }
+        Cmd::Export {
+            file,
+            target,
+            output,
+        } => {
+            let r = api("export", &json!({"target":target}), Some(&read(&file)?), "");
+            if let (Some(dir), Some(files)) = (output, r["data"]["files"].as_object()) {
+                for (name, value) in files {
+                    let path = dir.join(name);
+                    fs::create_dir_all(path.parent().unwrap())?;
+                    fs::write(path, value.as_str().unwrap())?
+                }
+            }
+            r
+        }
+        Cmd::Prove {
+            file,
+            target,
+            worker,
+        } => api(
+            "prove",
+            &json!({"target":target,"worker":worker}),
+            Some(&read(&file)?),
+            "",
+        ),
+        Cmd::Selftest { only } => selftest(only.as_deref()),
+        Cmd::Doctor => trustle_worker::doctor(),
+        Cmd::Skill { action } => match action {
+            Skill::Print => response(json!({"text":skill::TEXT})),
+            Skill::Install { target, force } => skill::change(target, true, force),
+            Skill::Uninstall { target, force } => skill::change(target, false, force),
+        },
+        Cmd::Serve {
+            file,
+            host,
+            port,
+            watch,
+        } => {
+            let src = file.as_deref().map(read).transpose()?;
+            let (base, handle) =
+                server::start(&host, port, src, if watch { file } else { None }).await?;
+            if json {
+                println!("{}", response(json!({"url":base})))
+            } else {
+                println!("{base}")
+            }
+            handle.await??;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Cmd::Mcp { file } => {
+            let src = file.as_deref().map(read).transpose()?;
+            let (base, _handle) = server::start("127.0.0.1", 0, src, file.clone()).await?;
+            tokio::task::spawn_blocking(move || mcp::stdio(file, base)).await??;
+            return Ok(ExitCode::SUCCESS);
+        }
+    };
+    Ok(finish(r, json))
+}
+#[tokio::main]
+async fn main() -> ExitCode {
+    let json = std::env::args_os().any(|a| a == "--json");
+    let cli = match Cli::try_parse() {
+        Ok(c) => c,
+        Err(e) if e.use_stderr() && json => return finish(config(&e.to_string()), true),
+        Err(e) => e.exit(),
+    };
+    let stdio = matches!(cli.command, Cmd::Mcp { .. });
+    run(cli).await.unwrap_or_else(|e| {
+        if stdio {
+            eprintln!("{e}");
+            ExitCode::from(2)
+        } else {
+            finish(config(&e.to_string()), json)
+        }
+    })
+}

@@ -1,0 +1,11 @@
+[package]
+name = "trustle-core"
+version.workspace = true
+edition.workspace = true
+
+
+[dependencies]
+serde_json.workspace = true
+serde.workspace = true
+schemars.workspace = true
+strsim = "0.11"
