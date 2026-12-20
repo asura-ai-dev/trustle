@@ -12,6 +12,8 @@ export type Report = {
   status: string;
   data: {
     source: string;
+    can_save?: boolean;
+    saved?: boolean;
     ir: Model;
     states_checked: number;
     steps: Step[];
@@ -33,7 +35,16 @@ export async function request(
   source: string,
   events: string[] = [],
 ): Promise<Report> {
-  const body = JSON.stringify({ action, source, events });
+  return send(action, { source, events });
+}
+export function format(ir: Model, expressions?: object) {
+  return send("format", { ir, expressions });
+}
+export function save(source: string, base_source: string) {
+  return send("save", { source, base_source });
+}
+async function send(action: string, payload: object): Promise<Report> {
+  const body = JSON.stringify({ action, ...payload });
   if (wasm) {
     const input = new TextEncoder().encode(body);
     const ptr = wasm.reserve(input.length);
@@ -63,9 +74,7 @@ export class ShareTooLarge extends Error {
 export async function share(source: string) {
   const blob = new Blob([source]);
   if (blob.size > shareLimit) throw new ShareTooLarge();
-  const stream = blob
-    .stream()
-    .pipeThrough(new CompressionStream("gzip"));
+  const stream = blob.stream().pipeThrough(new CompressionStream("gzip"));
   const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
   const data = btoa(Array.from(bytes, (v) => String.fromCharCode(v)).join(""))
     .replaceAll("+", "-")
@@ -94,7 +103,9 @@ async function unpack(data: string) {
     buffer.set(value, size);
     size += value.length;
   }
-  return new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, size));
+  return new TextDecoder("utf-8", { fatal: true }).decode(
+    buffer.subarray(0, size),
+  );
 }
 export async function connect(show: (r: Report) => void) {
   const mode = document.querySelector("#mode")!;

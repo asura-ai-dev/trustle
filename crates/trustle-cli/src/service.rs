@@ -5,7 +5,7 @@ use std::io::Write;
 use trustle_check::*;
 use trustle_core::{parse, schema, SPEC};
 
-pub const API_LIMITS: [(&str, u64); 2] = [("max_states", 500_000), ("max_depth", 10_000)];
+pub use trustle_check::API_LIMITS;
 pub const EXAMPLES: [(&str, &str); 2] = [("login-lock", LOGIN), ("login-lock-buggy", BUGGY)];
 pub use trustle_check::config;
 pub fn api(action: &str, q: &Value, default: Option<&str>, base: &str) -> Value {
@@ -13,6 +13,7 @@ pub fn api(action: &str, q: &Value, default: Option<&str>, base: &str) -> Value 
         return config("引数はオブジェクトで指定してください");
     }
     match action {
+        "format" => return format_design(q),
         "spec" => return response(json!({"text":SPEC,"schema":schema()})),
         "examples" => {
             return match q.get("name") {

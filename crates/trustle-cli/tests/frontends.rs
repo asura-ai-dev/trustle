@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    net::TcpStream,
+    net::{TcpStream, UdpSocket},
     process::{Child, Command, Stdio},
     time::Duration,
 };
@@ -18,20 +18,24 @@ impl Drop for Server {
     }
 }
 fn request(addr: &str, method: &str, path: &str, body: Value) -> String {
-    let mut socket = TcpStream::connect(addr).unwrap();
-    socket
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
     let body = if method == "POST" {
         body.to_string()
     } else {
         String::new()
     };
-    write!(socket,"{method} {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
-    let mut result = String::new();
-    socket.read_to_string(&mut result).unwrap();
+    let result = raw_request(addr, method, path, addr, &body);
     assert!(result.starts_with("HTTP/1.1 200"), "{result}");
     result.split_once("\r\n\r\n").unwrap().1.into()
+}
+fn raw_request(addr: &str, method: &str, path: &str, host: &str, body: &str) -> String {
+    let mut socket = TcpStream::connect(addr).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(socket,"{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+    let mut result = String::new();
+    socket.read_to_string(&mut result).unwrap();
+    result
 }
 fn decode(s: &str) -> Value {
     serde_json::from_str(s).unwrap()
@@ -54,6 +58,17 @@ fn same_report_across_processes() {
     let addr = base.strip_prefix("http://").unwrap();
     assert!(request(addr, "GET", "/", Value::Null).contains("app.js"));
     assert!(request(addr, "GET", "/app.js", Value::Null).contains("api/live"));
+    assert_eq!(
+        decode(&request(addr, "GET", "/health", Value::Null))["data"]["can_save"],
+        false
+    );
+    let refused = decode(&request(
+        addr,
+        "POST",
+        "/api/save",
+        json!({"source":LOGIN,"base_source":LOGIN}),
+    ));
+    assert_eq!(refused["diagnostics"][0]["code"], "CONFIG");
     let tools = decode(&request(
         addr,
         "POST",
@@ -128,15 +143,11 @@ fn skill_and_exit_codes() {
     );
 }
 
-#[test]
-fn watched_file_pushes_a_new_result() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("model.trustle");
-    std::fs::write(&file, BUGGY).unwrap();
+fn watch_server(host: &str, file: &std::path::Path) -> (Server, String) {
     let mut server = Server(
         cli()
-            .args(["serve", "--port", "0", "--watch"])
-            .arg(&file)
+            .args(["serve", "--host", host, "--port", "0", "--watch"])
+            .arg(file)
             .stdout(Stdio::piped())
             .spawn()
             .unwrap(),
@@ -146,16 +157,90 @@ fn watched_file_pushes_a_new_result() {
         .next()
         .unwrap()
         .unwrap();
-    let addr = url.strip_prefix("http://").unwrap();
+    (server, url.strip_prefix("http://").unwrap().to_owned())
+}
+
+fn live_events(addr: &str) -> impl Iterator<Item = Value> {
     let mut stream = TcpStream::connect(addr).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(4)))
         .unwrap();
     write!(stream, "GET /api/live HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
-    let mut events = BufReader::new(stream)
+    BufReader::new(stream)
         .lines()
-        .filter_map(|line| line.unwrap().strip_prefix("data: ").map(decode));
-    assert_eq!(events.next().unwrap()["diagnostics"][0]["code"], "E101");
+        .filter_map(|line| line.unwrap().strip_prefix("data: ").map(decode))
+}
+
+#[test]
+fn concrete_non_loopback_rejects_foreign_host_even_with_matching_origin() {
+    // UDP connect selects a local interface without sending a packet.
+    let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
+    if socket.connect("192.0.2.1:80").is_err() {
+        eprintln!("非ループバックの IPv4 経路がないためスキップ");
+        return;
+    }
+    let ip = socket.local_addr().unwrap().ip();
+    assert!(!ip.is_loopback() && !ip.is_unspecified());
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("model.trustle");
+    std::fs::write(&file, LOGIN).unwrap();
+    let (_server, addr) = watch_server(&ip.to_string(), &file);
+    assert_eq!(
+        decode(&request(&addr, "GET", "/health", Value::Null))["data"]["can_save"],
+        true
+    );
+    let body = json!({"source":BUGGY, "base_source":LOGIN}).to_string();
+    let port = addr.split_once(':').unwrap().1;
+    for name in ["evil.example", "localhost"] {
+        let host = format!("{name}:{port}\r\nOrigin: http://{name}:{port}");
+        assert!(raw_request(&addr, "POST", "/api/save", &host, &body).starts_with("HTTP/1.1 403"));
+    }
+    assert_eq!(std::fs::read_to_string(file).unwrap(), LOGIN);
+}
+
+#[test]
+fn unspecified_bind_keeps_watching_but_disables_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("model.trustle");
+    std::fs::write(&file, LOGIN).unwrap();
+    let (_server, bound) = watch_server("0.0.0.0", &file);
+    let addr = &bound.replace("0.0.0.0", "127.0.0.1");
+    assert_eq!(
+        decode(&request(addr, "GET", "/health", Value::Null))["data"]["can_save"],
+        false
+    );
+    let mut events = live_events(addr);
+    assert_eq!(events.next().unwrap()["data"]["can_save"], false);
+    let refused = decode(&request(
+        addr,
+        "POST",
+        "/api/save",
+        json!({"source":BUGGY,"base_source":LOGIN}),
+    ));
+    assert_eq!(refused["diagnostics"][0]["code"], "CONFIG");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), LOGIN);
+    std::fs::write(&file, BUGGY).unwrap();
+    let update = events
+        .find(|event| event["data"]["source"] == BUGGY)
+        .unwrap();
+    assert_eq!(update["data"]["can_save"], false);
+}
+
+#[test]
+fn watched_file_pushes_a_new_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("model.trustle");
+    std::fs::write(&file, BUGGY).unwrap();
+    let (_server, addr) = watch_server("127.0.0.1", &file);
+    let addr = addr.as_str();
+    let mut events = live_events(addr);
+    let initial = events.next().unwrap();
+    assert_eq!(initial["diagnostics"][0]["code"], "E101");
+    assert_eq!(initial["data"]["can_save"], true);
+    assert_eq!(
+        decode(&request(addr, "GET", "/health", Value::Null))["data"]["can_save"],
+        true
+    );
     let begin = std::time::Instant::now();
     std::fs::write(&file, LOGIN).unwrap();
     let update = events
@@ -164,6 +249,45 @@ fn watched_file_pushes_a_new_result() {
     assert_eq!(update["status"], "passed");
     eprintln!("SSE update in {:?}", begin.elapsed());
     assert!(begin.elapsed() < Duration::from_secs(1));
+
+    for host in [
+        "invalid.local".to_owned(),
+        format!("{addr}\r\nOrigin: https://invalid.local"),
+    ] {
+        let body = json!({"source":BUGGY,"base_source":LOGIN}).to_string();
+        assert!(raw_request(addr, "POST", "/api/save", &host, &body).starts_with("HTTP/1.1 403"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), LOGIN);
+    }
+    for path in ["/api/save", "/api/format"] {
+        let raw = raw_request(addr, "POST", path, addr, "{");
+        let result = decode(raw.split_once("\r\n\r\n").unwrap().1);
+        assert_eq!(result["diagnostics"][0]["code"], "CONFIG");
+    }
+    let save = |q| decode(&request(addr, "POST", "/api/save", q));
+    for (q, code) in [
+        (json!({"source":"model bad","base_source":LOGIN}), "E001"),
+        (
+            json!({"source":"x".repeat(262145),"base_source":LOGIN}),
+            "CONFIG",
+        ),
+        (json!({"source":BUGGY}), "CONFIG"),
+        (json!({"source":BUGGY,"base_source":null}), "CONFIG"),
+        (json!({"source":BUGGY,"base_source":BUGGY}), "CONFIG"),
+        (json!({}), "CONFIG"),
+    ] {
+        assert_eq!(save(q)["diagnostics"][0]["code"], code);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), LOGIN);
+    }
+    // A valid design may still violate an invariant.
+    let saved = save(json!({"source":BUGGY, "base_source":LOGIN}));
+    assert_eq!(saved["data"]["saved"], true);
+    assert_eq!(saved["data"]["can_save"], true);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), BUGGY);
+    assert_eq!(events.next().unwrap(), saved);
+    assert_eq!(
+        save(json!({"source":LOGIN,"base_source":BUGGY}))["status"],
+        "passed"
+    );
 }
 
 #[test]
@@ -315,4 +439,74 @@ fn skill_preserves_edits_and_continues() {
             assert!(help.contains(part), "{help}");
         }
     }
+}
+
+#[test]
+fn format_rechecks_generated_source() {
+    let mut server = Server(
+        cli()
+            .args(["serve", "--port", "0"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let url = BufReader::new(server.0.stdout.take().unwrap())
+        .lines()
+        .next()
+        .unwrap()
+        .unwrap();
+    let addr = url.strip_prefix("http://").unwrap();
+    let format = |q| decode(&request(addr, "POST", "/api/format", q));
+    let ir = json!(trustle_core::parse(BUGGY).unwrap());
+    let mut formatted = format(json!({"ir":ir}));
+    assert_eq!(formatted["diagnostics"][0]["code"], "E101");
+    let source = formatted["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("source")
+        .unwrap();
+    assert_eq!(
+        formatted,
+        decode(&request(
+            addr,
+            "POST",
+            "/api/check",
+            json!({"source":source})
+        ))
+    );
+    for q in [
+        json!({}),
+        json!({"ir":{}}),
+        json!({"ir":ir,"max_states":500001}),
+        json!({"ir":ir,"max_depth":10001}),
+        json!({"ir":"x".repeat(262145)}),
+    ] {
+        assert_eq!(format(q)["diagnostics"][0]["code"], "CONFIG");
+    }
+    let mut broken = ir.clone();
+    broken["vars"][0]["min"] = Value::Null;
+    assert_eq!(
+        format(json!({"ir":broken}))["diagnostics"][0]["code"],
+        "CONFIG"
+    );
+    for (path, value) in [
+        ("/states/0/terminal", json!(true)),
+        ("/transitions/0/to", json!("missing")),
+        ("/transitions/0/event", json!("go ")),
+    ] {
+        let mut broken = ir.clone();
+        *broken.pointer_mut(path).unwrap() = value;
+        assert_eq!(
+            format(json!({"ir":broken}))["diagnostics"][0]["code"],
+            "E001"
+        );
+    }
+    let invalid = format(
+        json!({"ir":ir,"expressions":{"invariant":0,"expr":"true reachable extra \"x\": true"}}),
+    );
+    assert_eq!(invalid["diagnostics"][0]["code"], "E001");
+    let fixed = format(
+        json!({"ir":ir,"expressions":{"transition":5,"guard":"","effects":[["fail_count","0"]]}}),
+    );
+    assert_eq!(fixed["status"], "passed");
 }

@@ -457,17 +457,38 @@ pub fn parse(src: &str) -> Result<SpecIr> {
     Parser {
         tokens: lex(src)?,
         i: 0,
-        model: SpecIr {
-            schema_version: 1,
-            id: String::new(),
-            title: String::new(),
-            states: vec![],
-            initial: String::new(),
-            vars: vec![],
-            transitions: vec![],
-            invariants: vec![],
-            reachables: vec![],
-        },
+        model: empty_model(),
     }
     .run()
+}
+fn empty_model() -> SpecIr {
+    SpecIr {
+        schema_version: 1,
+        id: String::new(),
+        title: String::new(),
+        states: vec![],
+        initial: String::new(),
+        vars: vec![],
+        transitions: vec![],
+        invariants: vec![],
+        reachables: vec![],
+    }
+}
+
+/// Parse one form field, without accepting trailing declarations or assignments.
+pub fn parse_expression(m: &SpecIr, text: &str, kind: Kind) -> Result<Expr> {
+    let mut parser = Parser {
+        tokens: lex(text)?,
+        i: 0,
+        model: SpecIr {
+            states: m.states.clone(),
+            vars: m.vars.clone(),
+            ..empty_model()
+        },
+    };
+    let expr = parser.typed(kind)?;
+    if !parser.cur().v.is_empty() {
+        return Err(parser.cur().error("式の後に余分な文字があります"));
+    }
+    Ok(expr)
 }

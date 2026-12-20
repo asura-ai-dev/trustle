@@ -1,9 +1,17 @@
 import "./style.css";
+import { Editor } from "./editor";
 import { esc, diagram, type Model } from "./diagram";
-import { connect, share, request, ShareTooLarge, type Report } from "./transport";
+import {
+  connect,
+  share,
+  request,
+  ShareTooLarge,
+  type Report,
+} from "./transport";
 
 const el = (id: string) => document.getElementById(id)!;
 const app = el("app");
+const editor = new Editor(display, message);
 let revision = 0;
 let timer: number | undefined;
 let notice: number | undefined;
@@ -40,11 +48,12 @@ function rules(
         : '<b class="good">✓ 確認済み</b>';
     const line = lines[promises + i];
     const prefix = `守る約束　${rule.label}（`;
-    const condition = line.startsWith(prefix) && line.endsWith("）")
-      ? line.slice(prefix.length, -1)
-      : line;
+    const condition =
+      line.startsWith(prefix) && line.endsWith("）")
+        ? line.slice(prefix.length, -1)
+        : line;
     return `<li><div><strong>${esc(rule.label)}</strong>
-      <p>${esc(condition)}</p></div>${status}</li>`;
+      <p>${esc(condition)}</p>${editor.active ? `<div class="rule-tools"><button data-rule="${i}">編集</button><button data-delete-rule="${i}">削除</button></div>` : ""}</div>${status}</li>`;
   });
   const rows = m.transitions.map((t, i) => {
     const from = title(t.from);
@@ -54,14 +63,21 @@ function rules(
     const start = `「${from}」で`;
     const move = `「${t.label}」を選ぶと「${to}」になります。`;
     const at = line.indexOf(move, start.length);
-    const notes = line.startsWith(start) && at >= 0
-      ? [line.slice(start.length, at).replace(/なら、$/, "なら選べます。"), line.slice(at + move.length)]
-      : [line];
+    const notes =
+      line.startsWith(start) && at >= 0
+        ? [
+            line.slice(start.length, at).replace(/なら、$/, "なら選べます。"),
+            line.slice(at + move.length),
+          ]
+        : [line];
     return `<li><div class="flow"><span>${esc(from)}</span> → <strong>${esc(t.label)}</strong> → <span>${esc(to)}</span></div>
-      ${notes.filter(Boolean).map((note) => `<p>${esc(note)}</p>`).join("")}</li>`;
+      ${notes
+        .filter(Boolean)
+        .map((note) => `<p>${esc(note)}</p>`)
+        .join("")}</li>`;
   });
   return `<section class="rules"><h2>設計を日本語で確認</h2>
-    <h3>守る約束</h3><ul class="promises">${cards.join("")}</ul>
+    <h3>守る約束 ${editor.active ? `<button data-rule="${m.invariants.length}">＋ 約束を追加</button>` : ""}</h3><ul class="promises">${cards.join("")}</ul>
     <details><summary>詳しいルール一覧を見る<span>（操作 ${rows.length}件・変数 ${m.vars.length}件）</span></summary>
       <h3>はじめの状態と変数</h3><ul>${list(lines.slice(0, actions))}</ul>
       ${rows.length ? `<h3>操作ごとの動き</h3><ul class="moves">${rows.join("")}</ul>` : ""}
@@ -78,12 +94,19 @@ async function display(r: Report) {
   const incomplete = r.status === "incomplete";
   const trace = errors.find((d) => d.trace)?.trace ?? [];
   const shareBtn = el("share") as HTMLButtonElement;
+  shareBtn.textContent = editor.active
+    ? "共有リンクをコピー"
+    : "リンクをコピー";
   shareBtn.disabled = !source;
   shareBtn.onclick = async () => {
     try {
       await copy(await share(source));
     } catch (e) {
-      message(e instanceof ShareTooLarge ? e.message : "共有リンクを作れませんでした。");
+      message(
+        e instanceof ShareTooLarge
+          ? e.message
+          : "共有リンクを作れませんでした。",
+      );
     }
   };
   if (!m) {
@@ -92,7 +115,7 @@ async function display(r: Report) {
   }
   const [ex, start] = await Promise.all([
     request("explain", source),
-    request("simulate", source),
+    editor.active ? undefined : request("simulate", source),
   ]);
   if (rev !== revision) return;
   const partial = incomplete || errors.some((d) => d.code === "E102");
@@ -102,9 +125,13 @@ async function display(r: Report) {
     : incomplete
       ? "確認が不完全"
       : r.diagnostics.length
-        ? `注意あり（${r.diagnostics.length}件）`
+        ? `抜け道なし・注意あり（${r.diagnostics.length}件）`
         : "抜け道なし";
-  const tone = errors.length ? "bad" : incomplete || r.diagnostics.length ? "warn" : "good";
+  const tone = errors.length
+    ? "bad"
+    : incomplete || r.diagnostics.length
+      ? "warn"
+      : "good";
   const names = new Map(m.states.map((s) => [s.id, s.label]));
   const title = (id: string) => names.get(id)!;
   const route = trace
@@ -120,19 +147,20 @@ async function display(r: Report) {
     <h3>確認済み</h3><ul>${list(r.verified)}</ul><h3>まだ確認していないこと</h3><ul>${list(r.not_verified)}</ul></details>
     ${
       r.diagnostics.length || incomplete
-        ? `<div class="alert ${tone}"><div>${incomplete ? "<strong>上限に達したため、確認を途中で止めました。</strong>" : ""}
+        ? `<div class="alert ${errors.length ? "bad" : "warn"}"><div>${incomplete ? "<strong>上限に達したため、確認を途中で止めました。</strong>" : ""}
+    ${!incomplete && !errors.length ? `<strong>注意あり（${r.diagnostics.length}件）</strong>` : ""}
     ${r.diagnostics.map((d) => `<div>${esc(d.summary_ja)}</div>`).join("")}</div>
-    ${trace.length > 1 ? '<button id="play">▶　抜け道を再生</button>' : ""}</div>`
+    ${!editor.active && trace.length > 1 ? '<button id="play">▶　抜け道を再生</button>' : ""}</div>`
         : ""
     }
     <div class="layout">
-    <section class="map"><h2>状態の流れ</h2><div id="chart"></div>
-    <div class="legend"><span>太枠は現在地</span>${trace.length ? '<span class="red">赤は抜け道の順番</span>' : ""}</div></section>
+    <section class="map">${editor.toolbar()}<div id="chart"></div>
+    <div class="legend"><span>${editor.active ? "青は選択中" : "太枠は現在地"}</span>${trace.length ? '<span class="red">赤は抜け道の順番</span>' : ""}</div>${editor.exports()}</section>
     <section id="controls" aria-live="polite"></section></div>
     ${rules(m, ex.data.lines, failed, partial, title)}
     <details><summary>AI 用の元テキスト</summary><pre>${esc(source)}</pre></details>`;
   const branch = (s: { transition: number | null }) => "@" + s.transition;
-  let history = start.data.steps;
+  let history = start?.data.steps ?? [];
   let playing = false;
   let generation = 0;
   const play = el("play");
@@ -195,20 +223,36 @@ async function display(r: Report) {
       tick(0);
     };
   el("feedback").onclick = () => {
-    const lines = [`「${m.title}」の${errors.length ? "抜け道を直してください。" : "操作を変更したいです。"}`];
+    const lines = [
+      `「${m.title}」の${errors.length ? "抜け道を直してください。" : "操作を変更したいです。"}`,
+    ];
     for (const d of r.diagnostics) {
       lines.push(d.summary_ja.replace(/。?$/, "。"));
     }
-    const steps = errors.length ? route : history.slice(1).map((s) => s.label).join(" → ");
+    const steps = errors.length
+      ? route
+      : history
+          .slice(1)
+          .map((s) => s.label)
+          .join(" → ");
     if (steps) lines.push(`操作の順番は「${steps}」です。`);
     if (incomplete) lines.push("探索は途中で止まっています。");
+    if (editor.active) lines.push("", source);
     return copy(lines.join("\n"));
   };
-  draw();
+  if (!editor.active) draw();
+  editor.mount(trace);
 }
 connect((r) =>
-  display(r).catch(() => message("表示を更新できませんでした")),
+  editor.receive(r).catch(() => message("表示を更新できませんでした")),
 ).catch((e) => {
-  app.textContent = e instanceof ShareTooLarge ? e.message : "共有リンクまたは接続を確認してください。";
+  app.textContent =
+    e instanceof ShareTooLarge
+      ? e.message
+      : "共有リンクまたは接続を確認してください。";
 });
 window.addEventListener("hashchange", () => location.reload());
+
+window.addEventListener("beforeunload", (e) => {
+  if (editor.dirty) e.preventDefault();
+});

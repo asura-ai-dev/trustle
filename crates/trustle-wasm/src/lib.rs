@@ -7,6 +7,12 @@ pub fn run(input: &str) -> Value {
     if !q.is_object() {
         return config("引数はオブジェクトで指定してください");
     }
+    if q["action"] == "format" {
+        if input.len() > SOURCE_LIMIT {
+            return config("設計は 256 KiB までです");
+        }
+        return format_design(&q);
+    }
     let Some(source) = q["source"].as_str() else {
         return config("source が必要です");
     };
@@ -40,5 +46,26 @@ mod abi {
     #[no_mangle]
     pub extern "C" fn result() -> *const u8 {
         BUFFER.with_borrow(|buf| buf.as_ptr())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn format_checks_and_rejects_invalid_models() {
+        let mut ir = run(&json!({"source":LOGIN}).to_string())["data"]["ir"].clone();
+        let format = |m: &Value| run(&json!({"action":"format","ir":m}).to_string());
+        let report = format(&ir);
+        assert_eq!(report["status"], "passed");
+        assert_eq!(
+            report["data"]["source"],
+            trustle_core::to_source(&trustle_core::parse(LOGIN).unwrap())
+        );
+        ir["initial"] = json!("unknown");
+        assert_eq!(format(&ir)["diagnostics"][0]["code"], "E001");
+        assert_eq!(format(&Value::Null)["diagnostics"][0]["code"], "CONFIG");
+        assert_eq!(run("{")["diagnostics"][0]["code"], "CONFIG");
     }
 }

@@ -362,7 +362,9 @@ li::marker {
 }
 .flow {
   display: grid;
-  grid-template-columns: fit-content(25%) auto minmax(0, auto) auto fit-content(25%);
+  grid-template-columns: fit-content(25%) auto minmax(0, auto) auto fit-content(
+      25%
+    );
   justify-content: start;
   align-items: center;
   gap: 10px;
@@ -469,5 +471,154 @@ pre {
   }
   .layout {
     gap: 14px;
+  }
+}
+.map h2 button,
+#save,
+#fields button:not([type]) {
+  color: white;
+  background: var(--green);
+  border-color: var(--green);
+}
+.map h2 button:hover,
+#save:hover:not(:disabled),
+#fields button:not([type]):hover {
+  background: #05645b;
+}
+.edit-status,
+.tools,
+.rule-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.edit-status,
+.tools,
+#guide {
+  padding-inline: 22px;
+}
+.tools,
+#guide:not(:empty),
+.edit-status:has(#dirty:not(:empty), #external:not([hidden])) {
+  padding-bottom: 14px;
+}
+#dirty,
+#external {
+  color: #885600;
+}
+#guide,
+.rule-tools,
+.rules h3 button {
+  color: var(--green);
+  font-weight: 600;
+}
+.rule-tools {
+  margin-top: 10px;
+}
+.rules h3 button {
+  margin-left: 8px;
+}
+.pick {
+  cursor: pointer;
+}
+.pick.selected rect,
+.pick:hover rect {
+  stroke: #2463c5;
+  stroke-width: 3.5px;
+  fill: #edf5ff;
+}
+.pick.selected polyline:last-child,
+.pick:hover polyline:last-child {
+  stroke: #2463c5;
+  stroke-width: 3.5px;
+}
+.pick.selected .edge,
+.pick:hover .edge {
+  fill: #174da6;
+  stroke: #deedff;
+  font-weight: 700;
+}
+.map:has(.pick) .legend span:first-child {
+  color: #2463c5;
+}
+#controls h2 + #edit-error {
+  margin-top: 12px;
+}
+#edit-error:not(:empty) {
+  border-left: 4px solid #c9373f;
+  padding-left: 12px;
+  margin-bottom: 14px;
+  color: #922c33;
+}
+#fields,
+.choices {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+#fields label {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+}
+#fields input:not([type="checkbox"]),
+#fields select {
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  font-weight: 400;
+  font-size: 16px;
+  color: inherit;
+  background: white;
+  border-radius: 8px;
+  border: 1px solid #bccbda;
+  margin-top: 4px;
+  padding: 9px;
+}
+#fields input[type="checkbox"] {
+  accent-color: var(--green);
+  width: 18px;
+  height: 18px;
+  margin: 0 8px 0 0;
+  vertical-align: middle;
+}
+#fields details {
+  margin: 0;
+}
+#simple label,
+#compose {
+  margin-top: 8px;
+}
+.choices button {
+  text-align: left;
+}
+.choices small {
+  display: block;
+  margin-top: 3px;
+}
+#notice {
+  pointer-events: none;
+  max-width: 92%;
+  width: max-content;
+}
+@media (max-width: 600px) {
+  .edit-status,
+  .tools,
+  #guide {
+    padding-inline: 14px;
+  }
+  .tools button {
+    flex: 1 1 44%;
+    padding-inline: 5px;
+  }
+  .exports button {
+    flex-basis: auto;
+  }
+  .map h2 button {
+    padding-inline: 10px;
+  }
+  .rule-tools button {
+    padding: 8px 10px;
   }
 }

@@ -1,6 +1,6 @@
 mod parse;
 mod render;
-pub use parse::{parse, ParseError};
+pub use parse::{parse, parse_expression, ParseError};
 pub use render::{explain, to_source};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -81,7 +81,7 @@ pub enum Scalar {
     Bool(bool),
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum Expr {
     Int {
         int: i64,

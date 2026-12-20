@@ -1,13 +1,37 @@
 import dagre from "@dagrejs/dagre";
 
-type Named = { id: string; label: string };
+type Span = { line: number; col: number };
+type Named = { id: string; label: string; span: Span };
+export type Expr =
+  | { int: number }
+  | { bool: boolean }
+  | { state: string }
+  | { var: string }
+  | { op: "not"; arg: Expr }
+  | { op: string; left: Expr; right: Expr };
+type Rule = Named & { expr: Expr };
+export type Selection = { kind: "state" | "edge" | "rule"; index: number };
 export type Model = {
+  id: string;
   title: string;
   states: (Named & { terminal: boolean })[];
   initial: string;
-  transitions: { label: string; from: string; to: string; event: string }[];
-  vars: (Named & { max: number | null })[];
-  invariants: Named[];
+  transitions: {
+    label: string;
+    from: string;
+    to: string;
+    event: string;
+    guard: Expr | null;
+    effects: { var: string; expr: Expr }[];
+    span: Span;
+  }[];
+  vars: (Named & {
+    kind: "int" | "bool";
+    min: number | null;
+    max: number | null;
+  })[];
+  invariants: Rule[];
+  reachables: Rule[];
 };
 export type Step = {
   rejected?: boolean;
@@ -29,14 +53,18 @@ export const esc = (s: string) =>
 const clip = (s: string, n: number) =>
   s.length > n ? s.slice(0, n - 1) + "…" : s;
 
-const words = typeof Intl.Segmenter === "function"
-  ? new Intl.Segmenter("ja", { granularity: "word" })
-  : undefined;
+const words =
+  typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter("ja", { granularity: "word" })
+    : undefined;
 
 function wrapLabel(text: string, limit: number) {
   const lines: string[] = [];
   while (text.length > limit) {
-    const min = Math.min(Math.ceil(limit / 2), Math.max(3, text.length - limit));
+    const min = Math.min(
+      Math.ceil(limit / 2),
+      Math.max(3, text.length - limit),
+    );
     let boundary = 0;
     let particle = 0;
     for (const { index, segment } of words?.segment(text) ?? []) {
@@ -53,7 +81,18 @@ function wrapLabel(text: string, limit: number) {
   return [...lines, text];
 }
 
-export function diagram(m: Model, trace: Step[], current: string) {
+export function diagram(
+  m: Model,
+  trace: Step[],
+  current: string,
+  edit?: { selection?: Selection },
+) {
+  const pick = (kind: Selection["kind"], index: number) => {
+    if (!edit) return "";
+    const selected =
+      edit.selection?.kind === kind && edit.selection.index === index;
+    return `data-${kind}="${index}" class="pick${selected ? " selected" : ""}"`;
+  };
   const g = new dagre.graphlib.Graph({ multigraph: true });
   const key = (id: string) => "n_" + id;
   g.setGraph({
@@ -178,24 +217,38 @@ export function diagram(m: Model, trace: Step[], current: string) {
     const color = hot ? "#ca3c43" : "#8696aa";
     const d = points.map((p) => p.x + "," + p.y).join(" ");
     paths.push(
-      `<polyline points="${d}" fill="none" stroke="${color}" stroke-width="${hot ? 2.6 : 1.6}" stroke-linejoin="round" marker-end="url(#${hot ? "red" : "grey"})"/>`,
+      `<g ${pick("edge", Number(e.name))}>${edit ? `<polyline points="${d}" fill="none" stroke="transparent" stroke-width="20"/>` : ""}<polyline points="${d}" fill="none" stroke="${color}" stroke-width="${hot ? 2.6 : 1.6}" stroke-linejoin="round" marker-end="url(#${hot ? "red" : "grey"})"/></g>`,
     );
     const route = routes[Number(e.name)];
     const limit = route === 0 || route === 7 ? 24 : route === 5 ? 11 : 8;
     const lines = compact ? wrapLabel(label, limit) : [label];
+    let hitArea = "";
+    if (edit && lines.length > 1) {
+      const w = Math.max(...lines.map((line) => line.length)) * 14 + 8;
+      const h = lines.length * 18;
+      hitArea = `<rect x="${x - w / 2}" y="${y - h / 2}" width="${w}" height="${h}" style="fill:transparent;stroke:none"/>`;
+    }
     tags.push(
-      `<text x="${x}" y="${y + 5}" fill="${hot ? color : "#526379"}" class="edge" font-weight="${hot ? 700 : 500}"><title>${esc(m.transitions[Number(e.name)].label)}</title>${lines.map((l, i) => `<tspan x="${x}" y="${y + 5 + (i - (lines.length - 1) / 2) * 18}">${esc(l)}</tspan>`).join("")}</text>`,
+      `<g ${pick("edge", Number(e.name))}>${hitArea}<text x="${x}" y="${y + 5}" fill="${hot ? color : "#526379"}" class="edge" font-weight="${hot ? 700 : 500}"><title>${esc(m.transitions[Number(e.name)].label)}</title>${lines.map((l, i) => `<tspan x="${x}" y="${y + 5 + (i - (lines.length - 1) / 2) * 18}">${esc(l)}</tspan>`).join("")}</text></g>`,
     );
   }
-  const cards = m.states.map((s) => {
+  const cards = m.states.map((s, i) => {
     const { x, y, width: w } = g.node(key(s.id));
     const active = current === s.id;
     const violation = trace.at(-1)?.state === s.id;
     const status = [
-      active ? '<tspan fill="#08786e">● 現在地</tspan>' : "",
-      violation ? '<tspan fill="#b42d36">違反発生</tspan>' : s.terminal ? "終了" : "",
-    ].filter(Boolean).join("　");
-    return `<g transform="translate(${x} ${y})"><title>${esc(s.label)} (${esc(s.id)})</title>
+      active
+        ? `<tspan fill="#08786e">● ${edit ? "初期" : "現在地"}</tspan>`
+        : "",
+      violation
+        ? '<tspan fill="#b42d36">違反発生</tspan>'
+        : s.terminal
+          ? "終了"
+          : "",
+    ]
+      .filter(Boolean)
+      .join("　");
+    return `<g ${pick("state", i)} transform="translate(${x} ${y})"><title>${esc(s.label)} (${esc(s.id)})</title>
       <rect x="${-w / 2}" y="-30" width="${w}" height="60" rx="12" fill="${active ? "#edf8f6" : "#ffffff"}" stroke="${active ? "#08786e" : "#b7c7d5"}" stroke-width="${active ? 3.5 : 1.3}"/>
       <text y="${status ? -3 : 6}" font-size="16" font-weight="700" fill="#182f42">${esc(clip(s.label, 12))}</text>
       ${status ? `<text y="17" font-size="12" fill="#526379" font-weight="600">${status}</text>` : ""}</g>`;

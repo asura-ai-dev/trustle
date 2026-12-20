@@ -46,3 +46,26 @@ for (const name of ["login-lock", "login-lock-buggy"]) {
     console.log(name, action, "OK");
   }
 }
+
+const ir = run({
+  source: readFileSync("examples/login-lock-buggy.trustle", "utf8"),
+}).data.ir;
+const formatted = run({ action: "format", ir });
+const { source } = formatted.data;
+delete formatted.data.source;
+assert.deepEqual(formatted, run({ action: "check", source }));
+assert.equal(formatted.diagnostics[0].code, "E101");
+ir.transitions.at(-1).to = "logged_out";
+assert.equal(run({ action: "format", ir }).ok, true);
+for (const extra of [
+  { ir: {} },
+  { max_depth: 10001 },
+  { ir: "x".repeat(262145) },
+])
+  assert.equal(
+    run({ action: "format", ir, ...extra }).diagnostics[0].code,
+    "CONFIG",
+  );
+ir.states[0].terminal = true;
+assert.equal(run({ action: "format", ir }).diagnostics[0].code, "E001");
+console.log("format OK");
