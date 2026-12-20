@@ -3,7 +3,7 @@ import dagre from "@dagrejs/dagre";
 type Named = { id: string; label: string };
 export type Model = {
   title: string;
-  states: Named[];
+  states: (Named & { terminal: boolean })[];
   initial: string;
   transitions: { label: string; from: string; to: string; event: string }[];
   vars: (Named & { max: number | null })[];
@@ -28,6 +28,30 @@ export const esc = (s: string) =>
     .replaceAll('"', "&quot;");
 const clip = (s: string, n: number) =>
   s.length > n ? s.slice(0, n - 1) + "…" : s;
+
+const words = typeof Intl.Segmenter === "function"
+  ? new Intl.Segmenter("ja", { granularity: "word" })
+  : undefined;
+
+function wrapLabel(text: string, limit: number) {
+  const lines: string[] = [];
+  while (text.length > limit) {
+    const min = Math.min(Math.ceil(limit / 2), Math.max(3, text.length - limit));
+    let boundary = 0;
+    let particle = 0;
+    for (const { index, segment } of words?.segment(text) ?? []) {
+      const end = index + segment.length;
+      if (end > limit) break;
+      if (end < min || /^[をでにがのはへと、。]/.test(text[end])) continue;
+      boundary = end;
+      if (/[をでにがのはへと]$|して$/.test(text.slice(0, end))) particle = end;
+    }
+    const cut = particle || boundary || limit;
+    lines.push(text.slice(0, cut).trim());
+    text = text.slice(cut).trimStart();
+  }
+  return [...lines, text];
+}
 
 export function diagram(m: Model, trace: Step[], current: string) {
   const g = new dagre.graphlib.Graph({ multigraph: true });
@@ -55,7 +79,7 @@ export function diagram(m: Model, trace: Step[], current: string) {
       );
     const number =
       order.length > 4 ? order[0] + "…" + order.at(-1) : order.join("");
-    const label = number + " " + clip(t.label, 18);
+    const label = (number ? number + " " : "") + clip(t.label, 18);
     g.setEdge(
       key(t.from),
       key(t.to),
@@ -122,9 +146,9 @@ export function diagram(m: Model, trace: Step[], current: string) {
         [291, 130],
       ],
       5: [
-        [255, 287],
-        [151, 287],
-        [359, 287],
+        [255, 277],
+        [151, 309],
+        [359, 309],
       ],
       7: [
         [255, 349],
@@ -156,29 +180,25 @@ export function diagram(m: Model, trace: Step[], current: string) {
     paths.push(
       `<polyline points="${d}" fill="none" stroke="${color}" stroke-width="${hot ? 2.6 : 1.6}" stroke-linejoin="round" marker-end="url(#${hot ? "red" : "grey"})"/>`,
     );
-    const text = label.trim();
-    const limit =
-      routes[Number(e.name)] === 5 || routes[Number(e.name)] === 0 ? 11 : 8;
-    const parts = Math.ceil(text.length / limit);
-    const size = Math.ceil(text.length / parts);
-    const lines =
-      compact && parts > 1
-        ? Array.from({ length: parts }, (_, i) =>
-            text.slice(i * size, (i + 1) * size),
-          )
-        : [label];
+    const route = routes[Number(e.name)];
+    const limit = route === 0 || route === 7 ? 24 : route === 5 ? 11 : 8;
+    const lines = compact ? wrapLabel(label, limit) : [label];
     tags.push(
       `<text x="${x}" y="${y + 5}" fill="${hot ? color : "#526379"}" class="edge" font-weight="${hot ? 700 : 500}"><title>${esc(m.transitions[Number(e.name)].label)}</title>${lines.map((l, i) => `<tspan x="${x}" y="${y + 5 + (i - (lines.length - 1) / 2) * 18}">${esc(l)}</tspan>`).join("")}</text>`,
     );
   }
   const cards = m.states.map((s) => {
     const { x, y, width: w } = g.node(key(s.id));
-    const hot = trace.some((v) => v.state === s.id),
-      active = current === s.id;
-    return `<g transform="translate(${x} ${y})"><title>${esc(s.label)}</title>
-      <rect x="${-w / 2}" y="-30" width="${w}" height="60" rx="12" fill="${hot ? "#fff2f1" : active ? "#e2f6f2" : "white"}" stroke="${hot ? "#ca3c43" : active ? "#08786e" : "#b7c7d5"}" stroke-width="${active ? 3.5 : 1.3}"/>
-      <text y="-3" font-size="16" font-weight="700" fill="#182f42">${esc(clip(s.label, 12))}</text>
-      <text y="17" font-size="12" fill="${active ? "#08786e" : "#627285"}">${active ? "● 現在地" : clip(s.id, 17)}</text></g>`;
+    const active = current === s.id;
+    const violation = trace.at(-1)?.state === s.id;
+    const status = [
+      active ? '<tspan fill="#08786e">● 現在地</tspan>' : "",
+      violation ? '<tspan fill="#b42d36">違反発生</tspan>' : s.terminal ? "終了" : "",
+    ].filter(Boolean).join("　");
+    return `<g transform="translate(${x} ${y})"><title>${esc(s.label)} (${esc(s.id)})</title>
+      <rect x="${-w / 2}" y="-30" width="${w}" height="60" rx="12" fill="${active ? "#edf8f6" : "#ffffff"}" stroke="${active ? "#08786e" : "#b7c7d5"}" stroke-width="${active ? 3.5 : 1.3}"/>
+      <text y="${status ? -3 : 6}" font-size="16" font-weight="700" fill="#182f42">${esc(clip(s.label, 12))}</text>
+      ${status ? `<text y="17" font-size="12" fill="#526379" font-weight="600">${status}</text>` : ""}</g>`;
   });
   return `<svg role="img" aria-label="状態と操作の流れ" viewBox="0 0 ${width} ${height}" style="max-width:${compact ? 620 : width!}px;min-width:${compact ? 0 : width! * 0.78}px" text-anchor="middle">
     <defs>${["grey", "red"].map((id, i) => `<marker id="${id}" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="${i ? "#ca3c43" : "#8696aa"}"/></marker>`).join("")}</defs>

@@ -153,10 +153,17 @@ summary {
   margin: 0 0 20px;
   border-radius: 12px;
   font-weight: 600;
+  color: #182f42;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-left: 4px solid #c9373f;
 }
-.alert.bad {
-  background: #fff1f0;
-  border: 1px solid #f4cdcd;
+.alert.warn {
+  border-left-color: #c87a00;
+}
+#controls .alert {
+  padding: 12px 14px;
+  margin-bottom: 16px;
 }
 #play {
   color: white;
@@ -283,17 +290,100 @@ li::marker {
   font-weight: bold;
 }
 .rules {
-  margin-top: 20px;
+  margin-top: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  line-height: 1.8;
+}
+.rules h3 {
+  font-size: 16px;
+  margin: 22px 0 10px;
 }
 .rules ul {
-  margin: 15px 0 20px;
+  display: grid;
+  gap: 10px;
+  margin: 0;
 }
-.rules li {
-  margin: 9px 0;
+.rules .promises,
+.moves {
+  padding: 0;
+  list-style: none;
 }
-.rules b:not(.red) {
-  color: var(--green);
+.promises li,
+.rules details {
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 18px 22px;
+}
+.promises li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  font-size: 16px;
+}
+.rules p {
+  color: #465d72;
+  font-size: 14px;
+  margin-top: 4px;
+}
+.promises b {
   font-size: 13px;
+  padding: 3px 12px;
+  border-radius: 20px;
+}
+.pending {
+  background: #edf1f6;
+  color: #42576b;
+}
+.rules summary {
+  width: auto;
+  font-size: 15px;
+  font-weight: 600;
+}
+.rules summary span {
+  display: inline-block;
+  font-size: 14px;
+  font-weight: 400;
+}
+.rules details[open] summary {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 14px;
+}
+.moves li {
+  padding: 6px 0 10px;
+}
+.moves li + li {
+  border-top: 1px solid var(--border);
+  padding-top: 20px;
+}
+.flow {
+  display: grid;
+  grid-template-columns: fit-content(25%) auto minmax(0, auto) auto fit-content(25%);
+  justify-content: start;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.flow strong {
+  word-break: auto-phrase;
+  text-wrap: balance;
+  color: #182f42;
+  font-size: 15px;
+}
+.flow span {
+  color: #12635f;
+  background: #edf8f6;
+  border-radius: 6px;
+  padding: 3px 10px;
+}
+#feedback {
+  display: block;
+  margin-left: auto;
 }
 pre {
   overflow: auto;
@@ -349,6 +439,31 @@ pre {
     font-size: 14px;
     padding: 6px 12px;
   }
+  .promises li,
+  .rules details {
+    padding: 16px;
+  }
+  .promises li {
+    align-items: start;
+    gap: 10px;
+    font-size: 15px;
+  }
+  .promises b {
+    padding-inline: 8px;
+    font-size: 12px;
+  }
+  .rules summary span {
+    display: block;
+    margin-left: 12px;
+  }
+  .flow {
+    gap: 5px;
+    line-height: 1.6;
+  }
+  .flow span {
+    padding: 3px 6px;
+  }
+  #feedback,
   #play {
     width: 100%;
   }
