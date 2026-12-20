@@ -1,0 +1,18 @@
+# ローカル管理のみの設計ドキュメント・確認資料
+agent-docs/
+docs/
+cognitive-ease/
+
+# Rust
+/target/
+**/*.rs.bk
+
+# TypeScript / Web
+node_modules/
+web/dist/
+web/.vite/
+*.tsbuildinfo
+
+# OS / Editor
+.DS_Store
+*.log
