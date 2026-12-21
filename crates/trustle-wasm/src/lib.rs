@@ -7,7 +7,11 @@ pub fn run(input: &str) -> Value {
     if !q.is_object() {
         return config("引数はオブジェクトで指定してください");
     }
-    if q["action"] == "format" {
+    let action = q["action"].as_str().unwrap_or("check");
+    if matches!(action, "suggest" | "evaluate_options") {
+        return options_request(action, &q);
+    }
+    if action == "format" {
         if input.len() > SOURCE_LIMIT {
             return config("設計は 256 KiB までです");
         }
@@ -20,7 +24,7 @@ pub fn run(input: &str) -> Value {
         Ok(m) => m,
         Err(e) => return syntax(e),
     };
-    evaluate(&m, q["action"].as_str().unwrap_or("check"), &q)
+    evaluate(&m, action, &q)
 }
 
 // Each instance owns its input and output. The host copies the bytes before the next call.

@@ -1,3 +1,4 @@
+import type { Difference } from "./options";
 import dagre from "@dagrejs/dagre";
 
 type Span = { line: number; col: number };
@@ -86,7 +87,32 @@ export function diagram(
   trace: Step[],
   current: string,
   edit?: { selection?: Selection },
+  comparison?: { base: Model; diff: Difference },
 ) {
+  // Append ghosts only to the layout. Simulation and trace indices always
+  // refer to the candidate, including branches with the same event.
+  const edgeCount = m.transitions.length;
+  const stateCount = m.states.length;
+  const blueEdges = new Set<number>();
+  const blueStates = new Set<string>();
+  if (comparison) {
+    const { base, diff } = comparison;
+    for (const t of diff.added_transitions) blueEdges.add(t.index);
+    for (const t of diff.changed_transitions) blueEdges.add(t.after_index);
+    for (const id of [...diff.added_states, ...diff.changed_states])
+      blueStates.add(id);
+    m = {
+      ...m,
+      states: [
+        ...m.states,
+        ...base.states.filter((s) => diff.removed_states.includes(s.id)),
+      ],
+      transitions: [
+        ...m.transitions,
+        ...diff.removed_transitions.map((t) => base.transitions[t.index]),
+      ],
+    };
+  }
   const pick = (kind: Selection["kind"], index: number) => {
     if (!edit) return "";
     const selected =
@@ -127,7 +153,7 @@ export function diagram(
     );
     return { label, hot: !!number };
   });
-  // Three states fit on a triangle when each directed pair has one edge.
+  // Keep three-state previews in the same triangle as the original.
   // Keep loops on the initial state above it and reserve separate return lanes.
   const ids = [
     m.initial,
@@ -139,6 +165,12 @@ export function diagram(
   const routes = m.transitions.map(
     (t) => ids.indexOf(t.from) * 3 + ids.indexOf(t.to),
   );
+  // An extra return can pass between the two diagonal lanes when the
+  // bottom row is empty. Keep the original arrow in place for comparison.
+  if (ids.length === 3 && !routes.includes(5) && !routes.includes(7)) {
+    const back = routes.lastIndexOf(3);
+    if (back !== routes.indexOf(3)) routes[back] = 9;
+  }
   const compact =
     ids.length === 3 &&
     new Set(routes).size === routes.length &&
@@ -179,6 +211,12 @@ export function diagram(
         [126, 262],
         [219, 130],
       ],
+      9: [
+        [255, 294],
+        [151, 294],
+        [255, 294],
+        [255, 130],
+      ],
       6: [
         [323, 212],
         [384, 262],
@@ -209,18 +247,31 @@ export function diagram(
   const { width, height } = compact
     ? { width: 510, height: routes.includes(7) ? 385 : 346 }
     : g.graph();
+  const colors = {
+    grey: "#8696aa",
+    red: "#ca3c43",
+    blue: "#2563eb",
+    ghost: "#b7c3d2",
+  };
   const paths: string[] = [],
     tags: string[] = [];
   for (const e of g.edges()) {
     const { points, x, y } = g.edge(e);
     const { label, hot } = labels[Number(e.name)];
-    const color = hot ? "#ca3c43" : "#8696aa";
+    const ghost = Number(e.name) >= edgeCount;
+    const blue = blueEdges.has(Number(e.name));
+    const marker = ghost ? "ghost" : blue ? "blue" : hot ? "red" : "grey";
+    const color = colors[marker];
+    const group = ghost
+      ? 'pointer-events="none"'
+      : pick("edge", Number(e.name));
     const d = points.map((p) => p.x + "," + p.y).join(" ");
     paths.push(
-      `<g ${pick("edge", Number(e.name))}>${edit ? `<polyline points="${d}" fill="none" stroke="transparent" stroke-width="20"/>` : ""}<polyline points="${d}" fill="none" stroke="${color}" stroke-width="${hot ? 2.6 : 1.6}" stroke-linejoin="round" marker-end="url(#${hot ? "red" : "grey"})"/></g>`,
+      `<g ${group}>${edit ? `<polyline points="${d}" fill="none" stroke="transparent" stroke-width="20"/>` : ""}<polyline points="${d}" fill="none" stroke="${color}" stroke-width="${blue ? 3.4 : hot ? 2.6 : 1.6}" ${ghost ? 'stroke-dasharray="6 5"' : ""} stroke-linejoin="round" marker-end="url(#${marker})"/></g>`,
     );
     const route = routes[Number(e.name)];
-    const limit = route === 0 || route === 7 ? 24 : route === 5 ? 11 : 8;
+    const limit =
+      route === 0 || route === 7 ? 24 : route === 5 || route === 9 ? 11 : 8;
     const lines = compact ? wrapLabel(label, limit) : [label];
     let hitArea = "";
     if (edit && lines.length > 1) {
@@ -229,12 +280,14 @@ export function diagram(
       hitArea = `<rect x="${x - w / 2}" y="${y - h / 2}" width="${w}" height="${h}" style="fill:transparent;stroke:none"/>`;
     }
     tags.push(
-      `<g ${pick("edge", Number(e.name))}>${hitArea}<text x="${x}" y="${y + 5}" fill="${hot ? color : "#526379"}" class="edge" font-weight="${hot ? 700 : 500}"><title>${esc(m.transitions[Number(e.name)].label)}</title>${lines.map((l, i) => `<tspan x="${x}" y="${y + 5 + (i - (lines.length - 1) / 2) * 18}">${esc(l)}</tspan>`).join("")}</text></g>`,
+      `<g ${group}>${hitArea}<text x="${x}" y="${y + 5}" fill="${ghost ? "#8998ab" : blue || hot ? color : "#526379"}" class="edge" font-weight="${hot ? 700 : 500}"><title>${esc(m.transitions[Number(e.name)].label)}</title>${lines.map((l, i) => `<tspan x="${x}" y="${y + 5 + (i - (lines.length - 1) / 2) * 18}">${esc(l)}</tspan>`).join("")}</text></g>`,
     );
   }
   const cards = m.states.map((s, i) => {
     const { x, y, width: w } = g.node(key(s.id));
     const active = current === s.id;
+    const ghost = i >= stateCount;
+    const blue = blueStates.has(s.id);
     const violation = trace.at(-1)?.state === s.id;
     const status = [
       active
@@ -248,12 +301,17 @@ export function diagram(
     ]
       .filter(Boolean)
       .join("　");
-    return `<g ${pick("state", i)} transform="translate(${x} ${y})"><title>${esc(s.label)} (${esc(s.id)})</title>
-      <rect x="${-w / 2}" y="-30" width="${w}" height="60" rx="12" fill="${active ? "#edf8f6" : "#ffffff"}" stroke="${active ? "#08786e" : "#b7c7d5"}" stroke-width="${active ? 3.5 : 1.3}"/>
+    return `<g ${ghost ? 'opacity="0.58" pointer-events="none"' : pick("state", i)} transform="translate(${x} ${y})"><title>${esc(s.label)} (${esc(s.id)})</title>
+      <rect x="${-w / 2}" y="-30" width="${w}" height="60" rx="12" fill="${active ? "#edf8f6" : "#ffffff"}" stroke="${blue ? colors.blue : active ? "#08786e" : "#b7c7d5"}" stroke-width="${active ? 3.5 : blue ? 2.6 : 1.3}" ${ghost ? 'stroke-dasharray="6 5"' : ""}/>
       <text y="${status ? -3 : 6}" font-size="16" font-weight="700" fill="#182f42">${esc(clip(s.label, 12))}</text>
       ${status ? `<text y="17" font-size="12" fill="#526379" font-weight="600">${status}</text>` : ""}</g>`;
   });
   return `<svg role="img" aria-label="状態と操作の流れ" viewBox="0 0 ${width} ${height}" style="max-width:${compact ? 620 : width!}px;min-width:${compact ? 0 : width! * 0.78}px" text-anchor="middle">
-    <defs>${["grey", "red"].map((id, i) => `<marker id="${id}" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="${i ? "#ca3c43" : "#8696aa"}"/></marker>`).join("")}</defs>
+    <defs>${Object.entries(colors)
+      .map(
+        ([id, color]) =>
+          `<marker id="${id}" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="${color}"/></marker>`,
+      )
+      .join("")}</defs>
     ${[...paths, ...tags, ...cards].join("")}</svg>`;
 }

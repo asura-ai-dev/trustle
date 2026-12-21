@@ -35,6 +35,9 @@ enum Cmd {
         #[arg(long)]
         strict: bool,
     },
+    Suggest {
+        file: PathBuf,
+    },
     Simulate {
         file: PathBuf,
         #[arg(long, value_delimiter = ',')]
@@ -71,6 +74,8 @@ enum Cmd {
         port: u16,
         #[arg(long, requires = "file")]
         watch: bool,
+        #[arg(long)]
+        options: Option<PathBuf>,
     },
     Mcp {
         #[arg(long)]
@@ -114,6 +119,30 @@ fn finish(r: Value, json: bool) -> ExitCode {
         if !s.ends_with('\n') {
             println!()
         }
+    } else if let Some(options) = r["data"]["options"].as_array() {
+        if options.is_empty() {
+            println!("自動で提案できる修正はありません。")
+        }
+        for p in options {
+            let mark = if p["recommended"] == true {
+                "（おすすめ）"
+            } else {
+                ""
+            };
+            println!(
+                "{}{}　{}",
+                p["label"].as_str().unwrap(),
+                mark,
+                p["title"].as_str().unwrap()
+            );
+            for line in p["diff"]["summary_ja"].as_array().unwrap() {
+                println!("  {}", line.as_str().unwrap());
+            }
+            println!(
+                "  残るエラー {} 件・注意 {} 件",
+                p["check"]["errors"], p["check"]["warnings"]
+            );
+        }
     } else if let Some(files) = r["data"]["files"].as_object() {
         for (path, s) in files {
             println!("--- {path} ---\n{}", s.as_str().unwrap())
@@ -147,6 +176,7 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             Ok(m) => trustle_check::check(&m, max_states, max_depth, strict),
             Err(e) => trustle_check::syntax(e),
         },
+        Cmd::Suggest { file } => trustle_check::suggest(&read(&file)?, &json!({})),
         Cmd::Simulate { file, events } => api(
             "simulate",
             &json!({"events":events}),
@@ -201,10 +231,23 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             host,
             port,
             watch,
+            options,
         } => {
             let src = file.as_deref().map(read).transpose()?;
-            let (base, handle) =
-                server::start(&host, port, src, if watch { file } else { None }).await?;
+            let initial = options
+                .as_deref()
+                .map(read)
+                .transpose()?
+                .map(|s| serde_json::from_str(&s))
+                .transpose()?;
+            let (app, handle) =
+                match server::start(&host, port, src, if watch { file } else { None }, initial)
+                    .await
+                {
+                    Ok(server) => server,
+                    Err(report) => return Ok(finish(report, json)),
+                };
+            let base = app.base;
             if json {
                 println!("{}", response(json!({"url":base})))
             } else {
@@ -215,8 +258,10 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Cmd::Mcp { file } => {
             let src = file.as_deref().map(read).transpose()?;
-            let (base, _handle) = server::start("127.0.0.1", 0, src, file.clone()).await?;
-            tokio::task::spawn_blocking(move || mcp::stdio(file, base)).await??;
+            let (app, _handle) = server::start("127.0.0.1", 0, src, file.clone(), None)
+                .await
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
+            tokio::task::spawn_blocking(move || mcp::stdio(file, app)).await??;
             return Ok(ExitCode::SUCCESS);
         }
     };

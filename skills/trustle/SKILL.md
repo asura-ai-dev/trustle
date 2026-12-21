@@ -19,7 +19,7 @@ description: "非エンジニアの要望を状態遷移と守る条件に落と
 2. **設計を書く**：人の要望から、状態・変数（有界）・遷移・守る条件（`invariant`）・到達したいゴール（`reachable`）を `.trustle` に書く。状態名と約束のラベルは分かりやすい日本語にする。
 3. **抜け道を検査して直す**：`check_design`（または `trustle check <file> --json`）を実行する。
    - 構文エラーや明らかな抜け道（`E101`〜`E103`）は、返ってきた反例手順と `hint_for_ai` を見て自分で直し、エラー 0 になるまで再実行する。
-   - 「どちらの仕様が望ましいか」の業務判断が必要なときだけ、反例手順を普通の日本語にして人へ聞く。
+   - 業務判断や直し方が分かれるときは、`present_options` に質問と2〜3案（各案の id・タイトル・変更後の全文・おすすめ印・理由・利点・注意点）を渡す。`preview_url` で人に図と操作を比べて採用してもらい、`get_selection` で選んだ `source` を受け取る。必要ならその案を `prove_design` で証明する。
 4. **日本語訳と確認画面を渡す**：`explain_design`（または `trustle explain`）で日本語の約束を確認し、`trustle serve --watch <file>`（スマホ等から見る場合は Tailscale の IP を `--host` に指定）でブラウザ画面を開ける URL を渡す。
 5. **納得後に次へ進む**：人が図とお試し画面で OK を出したら、必要なら `export_formal`（`trustle export`）で Lean / Rattle 仕様を生成する。
 

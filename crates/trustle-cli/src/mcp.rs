@@ -1,8 +1,8 @@
-use crate::service::*;
+use crate::{server::App, service::*};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 
-const TOOLS: [(&str, &str, &str); 8] = [
+const TOOLS: [(&str, &str, &str); 10] = [
     ("get_spec", "spec", "設計の書き方と中間表現のスキーマを読む"),
     (
         "get_example",
@@ -31,16 +31,37 @@ const TOOLS: [(&str, &str, &str); 8] = [
         "preview",
         "人が開ける設計の確認用リンクを発行する",
     ),
+    (
+        "present_options",
+        "present",
+        "設計案を実測して図で比較できる URL を返す",
+    ),
+    ("get_selection", "selection", "人が採用した設計案を受け取る"),
 ];
 const PROMPT: &str = "design_from_plain_japanese";
 fn tools(default: bool) -> Value {
     Value::Array(TOOLS.map(|(name,action,description)|{
     let mut props=json!({});let mut required=vec![];
-    if !matches!(action,"spec"|"examples"){
+    if !matches!(action,"spec"|"examples"|"present"|"selection"){
         props["source"]=json!({"type":"string","description":"設計テキスト"});
         if !default{required.push("source")}
     }
     match action{
+        "present"=>{
+            required.extend(["question","options"]);
+            props["base_source"]=json!({"type":"string","description":"比較元の設計。ファイル指定時は現在の内容と一致させる"});
+            props["question"]=json!({"type":"string","maxLength":300});
+            props["options"]=json!({"type":"array","minItems":1,"maxItems":4,"items":{
+                "type":"object","required":["id","title","source"],"properties":{
+                    "id":{"type":"string","maxLength":64},"title":{"type":"string","maxLength":200},
+                    "label":{"type":"string","maxLength":40},"source":{"type":"string"},
+                    "recommended":{"type":"boolean"},"reason":{"type":"string","maxLength":500},
+                    "pros":{"type":"array","maxItems":5,"items":{"type":"string","maxLength":200}},
+                    "cons":{"type":"array","maxItems":5,"items":{"type":"string","maxLength":200}}
+                }
+            }});
+            for (k,max) in API_LIMITS {props[k]=json!({"type":"integer","minimum":0,"maximum":max})}
+        }
         "examples"=>props["name"]=json!({"type":"string","enum":EXAMPLES.map(|v|v.0)}),
         "check"=>{for (k,max) in API_LIMITS {props[k]=json!({"type":"integer","minimum":0,"maximum":max})}props["strict"]=json!({"type":"boolean"})}
         "simulate"=>props["events"]=json!({"type":"array","items":{"type":"string"}}),
@@ -66,7 +87,8 @@ pub enum Source<'a> {
     Snapshot(&'a str),
     File(&'a std::path::Path),
 }
-pub fn rpc(bytes: &[u8], source: Option<Source<'_>>, base: &str) -> Option<Value> {
+pub fn rpc(bytes: &[u8], source: Option<Source<'_>>, app: &App) -> Option<Value> {
+    let base = &app.base;
     let fail = |id: &Value, code: i32, msg: &str| {
         Some(
             json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":msg,"data":{"hint_for_ai":"tools/list と引数の型を確認してください"}}}),
@@ -106,6 +128,8 @@ pub fn rpc(bytes: &[u8], source: Option<Source<'_>>, base: &str) -> Option<Value
             let empty = json!({});
             let args = p.get("arguments").unwrap_or(&empty);
             let r = match source {
+                _ if *action == "present" => app.present(args),
+                _ if *action == "selection" => app.selection(),
                 Some(Source::File(path))
                     if args.get("source").is_none() && !matches!(*action, "spec" | "examples") =>
                 {
@@ -151,12 +175,12 @@ pub fn rpc(bytes: &[u8], source: Option<Source<'_>>, base: &str) -> Option<Value
     };
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
-pub fn stdio(file: Option<std::path::PathBuf>, base: String) -> io::Result<()> {
+pub fn stdio(file: Option<std::path::PathBuf>, app: App) -> io::Result<()> {
     let mut input = io::stdin().lock();
     let mut out = io::stdout().lock();
     let mut buf = Vec::new();
     while input.read_until(b'\n', &mut buf)? != 0 {
-        if let Some(v) = rpc(&buf, file.as_deref().map(Source::File), &base) {
+        if let Some(v) = rpc(&buf, file.as_deref().map(Source::File), &app) {
             writeln!(out, "{v}")?;
             out.flush()?;
         }

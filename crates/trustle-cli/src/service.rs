@@ -12,6 +12,9 @@ pub fn api(action: &str, q: &Value, default: Option<&str>, base: &str) -> Value 
     if !q.is_object() {
         return config("引数はオブジェクトで指定してください");
     }
+    if matches!(action, "suggest" | "evaluate_options") {
+        return options_request(action, q);
+    }
     match action {
         "format" => return format_design(q),
         "spec" => return response(json!({"text":SPEC,"schema":schema()})),

@@ -31,6 +31,19 @@ MCP は標準入出力と `serve` の `POST /mcp` に対応します。標準入
 
 手元のビルドをインストールする場合は `TRUSTLE_BINARY="$PWD/target/debug/trustle" sh tools/install.sh` を実行します。バイナリの既定の配置先は `~/.local/bin` です。同梱スキルの配置先は `skill install --help` で確認できます。
 
+## 案を図で見比べる
+
+「いまの設計」と各案を押すと、図・守る約束・操作のお試しが切り替わります。青は追加と変更、薄い破線は削除です。「この案を採用して反映」を押すまで設計は変わりません。監視中のファイルには採用時に保存します。共有リンクと WASM 単体版ではブラウザ内に反映し、「図を編集」からファイルを持ち帰れます。
+
+```sh
+trustle suggest examples/login-lock-buggy.trustle --json
+trustle serve design.trustle --watch --options options.json
+```
+
+- `suggest` は約束に違反する直前の操作を外す案、初期状態へ戻す案を再検査し、エラーが減る案を最大2件返します。AI の案がなければ画面にも自動で出ます。
+- `--options` の JSON と `POST /api/options`、MCP の `present_options` は共通で、質問 `question` と1〜4件の `options` を渡します。各案に一意の `id`、`title`、変更後の全文 `source`（256 KiB 以内）が必要です。`label`、`recommended`、`reason`、文字列の配列 `pros` と `cons` も指定できます。比較元の全文 `base_source` を添えると、ファイルとの食い違いを検出できます。
+- `present_options` の `data.preview_url` を人に渡し、`get_selection` で `data.selected` が真になったら `option_id` と `source` を取得します。ファイルを指定しない MCP では結果はプロセス内だけに残ります。新しい提案の登録や `DELETE /api/options` で選択結果を消せます。
+
 ## 検査と証明の範囲
 
 - 状態と変数の組み合わせを幅優先で調べます。変数の更新は同時です。同じ操作に複数の行き先がある場合、全探索ではすべてを調べます。手動操作では `enabled` の `transition` を使って `@番号` でも選べます。

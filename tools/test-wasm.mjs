@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { execFileSync, spawn } from "node:child_process";
 import assert from "node:assert/strict";
 
 const { instance } = await WebAssembly.instantiate(
@@ -23,7 +24,7 @@ for (const query of [null, [], 42, {}, { source: false }]) {
 for (const name of ["login-lock", "login-lock-buggy"]) {
   const file = "examples/" + name + ".trustle";
   const source = readFileSync(file, "utf8");
-  for (const action of ["check", "simulate", "explain"]) {
+  for (const action of ["check", "simulate", "explain", "suggest"]) {
     const events =
       action === "simulate"
         ? ["password_ng", "password_ng", "password_ng_lock"]
@@ -69,3 +70,51 @@ for (const extra of [
 ir.states[0].terminal = true;
 assert.equal(run({ action: "format", ir }).diagnostics[0].code, "E001");
 console.log("format OK");
+
+const server = spawn("target/debug/trustle", ["serve", "--port", "0"]);
+try {
+  const [line] = await once(server.stdout, "data");
+  const url = line.toString().trim();
+  const base_source = readFileSync("examples/login-lock-buggy.trustle", "utf8");
+  const options = run({ action: "suggest", source: base_source }).data.options;
+  assert.equal(options.length, 2);
+  for (const extra of [
+    {},
+    {
+      base_source: base_source + '\nreachable extra "目標": fail_count > 3',
+      options: [
+        { id: "remove", title: "目標を削除", source: base_source },
+        {
+          id: "relax",
+          title: "目標を緩和して変数を追加",
+          source:
+            base_source +
+            '\nreachable extra "目標": fail_count > 2\nvar flag: bool = false "確認済み"',
+        },
+      ],
+    },
+    { max_states: 1 },
+    { max_depth: 10001 },
+    { options: [] },
+    { options: [{ id: "a", title: "案", source: "bad" }] },
+  ]) {
+    const query = {
+      action: "evaluate_options",
+      base_source,
+      question: "どの案にしますか？",
+      options,
+      ...extra,
+    };
+    const native = await fetch(url + "/api/evaluate_options", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(query),
+    });
+    assert.deepEqual(run(query), await native.json());
+  }
+  console.log("evaluate_options HTTP / WASM OK");
+} finally {
+  const done = once(server, "exit");
+  server.kill();
+  await done;
+}

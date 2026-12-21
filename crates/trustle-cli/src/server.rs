@@ -25,30 +25,34 @@ use tokio_stream::{wrappers::WatchStream, StreamExt};
 use trustle_check::{response, LOGIN, SOURCE_LIMIT};
 
 #[derive(Clone)]
-struct App {
+pub struct App {
     has_file: bool,
     can_save: bool,
-    watched: Option<Arc<Mutex<Watched>>>,
-    base: String,
+    session: Arc<Mutex<Session>>,
+    pub base: String,
     latest: watch::Receiver<Arc<Value>>,
 }
-struct Watched {
-    path: PathBuf,
+// Serialize registration, polling and commits. The watch channel is also the
+// source of truth for GET and both MCP transports.
+struct Session {
+    path: Option<PathBuf>,
     last: Result<String, String>,
     tx: watch::Sender<Arc<Value>>,
 }
-impl Watched {
+impl Session {
     fn poll(&mut self, can_save: bool) {
-        let current = std::fs::read_to_string(&self.path).map_err(|e| e.to_string());
+        let Some(path) = &self.path else { return };
+        let current = std::fs::read_to_string(path).map_err(|e| e.to_string());
         if current != self.last {
-            let report = snapshot(current.clone(), can_save);
+            let mut report = snapshot(current.clone(), can_save);
+            report["data"]["selection"] = self.tx.borrow()["data"]["selection"].clone();
             self.last = current;
             self.tx.send_replace(Arc::new(report));
         }
     }
 
-    fn write(&self, source: &str, base_source: &str) -> std::io::Result<()> {
-        let path = self.path.canonicalize()?;
+    fn write(file: &std::path::Path, source: &str, base_source: &str) -> std::io::Result<()> {
+        let path = file.canonicalize()?;
         let mut tmp = tempfile::NamedTempFile::new_in(
             path.parent()
                 .ok_or_else(|| std::io::Error::other("保存先が不正です"))?,
@@ -67,48 +71,189 @@ impl Watched {
     }
 }
 
-fn save(app: &App, q: &Value) -> Value {
-    let Some(file) = &app.watched else {
-        return config("保存先のファイルが指定されていません");
-    };
-    if !app.can_save {
-        return config("すべてのアドレスで待ち受ける場合は保存できません");
-    }
-    let Some(source) = q["source"].as_str() else {
-        return config("source が必要です");
-    };
-    let Some(base_source) = q["base_source"].as_str() else {
-        return config("base_source が必要です");
-    };
-    if source.len() > SOURCE_LIMIT {
-        return config("保存できる設計は 256 KiB までです");
-    }
-    let mut r = snapshot(Ok(source.to_owned()), true);
-    if !r["data"]["ir"].is_object() {
-        return r;
-    }
-    let mut file = file.lock().unwrap();
-    if let Err(e) = file.write(source, base_source) {
-        return config(&format!("保存できませんでした。{e}"));
-    }
-    file.last = Ok(source.to_owned());
-    r["data"]["saved"] = json!(true);
-    file.tx.send_replace(Arc::new(r.clone()));
-    r
-}
-
 fn snapshot(source: Result<String, String>, can_save: bool) -> Value {
     let mut report = match source {
         Ok(src) => {
             let mut r = api("check", &json!({"source":src}), None, "");
+            if r["diagnostics"]
+                .as_array()
+                .is_some_and(|ds| ds.iter().any(|d| d["code"] == "E101"))
+            {
+                let mut suggestions = trustle_check::suggest(&src, &json!({}));
+                if suggestions["data"]["options"]
+                    .as_array()
+                    .is_some_and(|a| !a.is_empty())
+                {
+                    r["data"]["options"] = suggestions["data"].take();
+                }
+            }
             r["data"]["source"] = json!(src);
             r
         }
         Err(msg) => config(&msg),
     };
-    report["data"]["can_save"] = json!(can_save);
+    let data = &mut report["data"];
+    data["can_save"] = json!(can_save);
+    data["selection"] = Value::Null;
+    if data.get("options").is_none() {
+        data["options"] = Value::Null
+    }
     report
 }
+
+fn options(report: &Value) -> Value {
+    response(
+        json!({"options_set":report["data"]["options"],"selection":report["data"]["selection"]}),
+    )
+}
+
+impl App {
+    pub fn selection(&self) -> Value {
+        let latest = self.latest.borrow();
+        let s = &latest["data"]["selection"];
+        if s.is_null() {
+            return response(json!({"selected":false}));
+        }
+        response(
+            json!({"selected":true,"option_id":s["selected_id"],"title":s["selected_title"],
+            "source":s["selected_source"],"selected_at":s["selected_at"]}),
+        )
+    }
+
+    pub fn present(&self, q: &Value) -> Value {
+        let mut session = self.session.lock().unwrap();
+        session.poll(self.can_save);
+        let current = self.latest.borrow().clone();
+        let supplied = q.get("base_source").or_else(|| q.get("source"));
+        let Some(src) = supplied.unwrap_or(&current["data"]["source"]).as_str() else {
+            return config("base_source が不正です");
+        };
+        if self.has_file && current["data"]["source"] != src {
+            return config("外部で更新されました。読み込み直してください");
+        }
+        let mut result = trustle_check::evaluate_options(
+            src,
+            q["question"].as_str().unwrap_or(""),
+            &q["options"],
+            q,
+        );
+        if result["ok"] != true {
+            return result;
+        }
+        let mut report = if current["data"]["source"] == src {
+            (*current).clone()
+        } else {
+            session.last = Ok(src.to_owned());
+            snapshot(session.last.clone(), false)
+        };
+        report["data"]["can_select"] = json!(self.can_save || session.path.is_none());
+        report["data"]["options"] = result["data"].take();
+        report["data"]["selection"] = Value::Null;
+        let mut reply = options(&report);
+        reply["data"]["preview_url"] = json!(self.base);
+        session.tx.send_replace(Arc::new(report));
+        reply
+    }
+
+    fn clear(&self) -> Value {
+        let mut session = self.session.lock().unwrap();
+        session.poll(self.can_save);
+        let report = snapshot(session.last.clone(), self.can_save);
+        let reply = options(&report);
+        session.tx.send_replace(Arc::new(report));
+        reply
+    }
+
+    fn commit(&self, q: &Value, select: bool) -> Value {
+        let Some(base) = q["base_source"].as_str() else {
+            return config("base_source が必要です");
+        };
+        let mut session = self.session.lock().unwrap();
+        session.poll(self.can_save);
+        let latest = self.latest.borrow().clone();
+        let data = &latest["data"];
+        if data["source"] != base {
+            return config("外部で更新されました。読み込み直してください");
+        }
+        if !self.can_save && (!select || session.path.is_some()) {
+            return config("このサーバーではファイルに保存できません");
+        }
+        let proposal = if select {
+            let Some(v) = data["options"]["options"]
+                .as_array()
+                .and_then(|a| a.iter().find(|v| v["id"] == q["option_id"]))
+            else {
+                return config("選択肢が見つかりません");
+            };
+            if q.get("option_source")
+                .is_some_and(|src| src != &v["source"])
+            {
+                return config("選択肢が更新されました。もう一度確認してください");
+            }
+            v
+        } else {
+            q
+        };
+        let Some(source) = proposal["source"].as_str() else {
+            return config("source が必要です");
+        };
+        if source.len() > SOURCE_LIMIT {
+            return config("保存できる設計は 256 KiB までです");
+        }
+        let mut report = snapshot(Ok(source.to_owned()), self.can_save);
+        if !report["data"]["ir"].is_object() {
+            return report;
+        }
+        if let Some(path) = &session.path {
+            if let Err(e) = Session::write(path, source, base) {
+                return config(&format!("保存できませんでした。{e}"));
+            }
+        }
+        session.last = Ok(source.to_owned());
+        report["data"]["saved"] = json!(self.can_save);
+        report["data"]["selection"] = if select {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis();
+            json!({"selected_id":proposal["id"],"selected_title":proposal["title"],"selected_source":source,"selected_at":now})
+        } else {
+            data["selection"].clone()
+        };
+        session.tx.send_replace(Arc::new(report.clone()));
+        report
+    }
+}
+
+async fn get_options(State(app): State<App>) -> Json<Value> {
+    Json(options(&app.latest.borrow()))
+}
+async fn clear_options(State(app): State<App>) -> Json<Value> {
+    Json(
+        tokio::task::spawn_blocking(move || app.clear())
+            .await
+            .unwrap(),
+    )
+}
+async fn change_options(
+    State(app): State<App>,
+    uri: axum::http::Uri,
+    body: Result<Bytes, axum::extract::rejection::BytesRejection>,
+) -> Json<Value> {
+    let Ok(body) = body else {
+        return Json(config("リクエストのサイズを確認してください"));
+    };
+    Json(
+        tokio::task::spawn_blocking(move || match serde_json::from_slice(&body) {
+            Ok(q) if uri.path() == "/api/options/select" => app.commit(&q, true),
+            Ok(q) => app.present(&q),
+            Err(_) => config("JSON が不正です"),
+        })
+        .await
+        .unwrap(),
+    )
+}
+
 async fn live(State(app): State<App>) -> impl IntoResponse {
     Sse::new(
         WatchStream::new(app.latest)
@@ -131,13 +276,20 @@ async fn call(
     }
     if !matches!(
         action.as_str(),
-        "check" | "simulate" | "explain" | "export" | "format" | "save"
+        "check"
+            | "simulate"
+            | "explain"
+            | "export"
+            | "format"
+            | "save"
+            | "suggest"
+            | "evaluate_options"
     ) {
         return Json(config("未定義の API です"));
     }
     Json(
         tokio::task::spawn_blocking(move || match serde_json::from_slice(&body) {
-            Ok(q) if action == "save" => save(&app, &q),
+            Ok(q) if action == "save" => app.commit(&q, false),
             Ok(q) => api(&action, &q, None, ""),
             Err(_) => config("JSON が不正です"),
         })
@@ -154,7 +306,7 @@ async fn rpc(State(app): State<App>, body: Bytes) -> Response {
                 .as_str()
                 .filter(|_| app.has_file)
                 .map(mcp::Source::Snapshot),
-            &app.base,
+            &app,
         )
     })
     .await
@@ -198,17 +350,36 @@ pub async fn start(
     port: u16,
     source: Option<String>,
     watch_file: Option<PathBuf>,
-) -> std::io::Result<(String, tokio::task::JoinHandle<std::io::Result<()>>)> {
-    let listener = TcpListener::bind((host, port)).await?;
-    let addr = listener.local_addr()?;
+    initial_options: Option<Value>,
+) -> Result<(App, tokio::task::JoinHandle<std::io::Result<()>>), Value> {
+    let io_error = |e: std::io::Error| config(&e.to_string());
+    let listener = TcpListener::bind((host, port)).await.map_err(io_error)?;
+    let addr = listener.local_addr().map_err(io_error)?;
     let base = format!("http://{addr}");
     let has_file = source.is_some();
     let can_save = watch_file.is_some() && !addr.ip().is_unspecified();
     let last = Ok(source.unwrap_or_else(|| LOGIN.to_string()));
     let (tx, latest) = watch::channel(Arc::new(snapshot(last.clone(), can_save)));
-    let watched = watch_file.map(|path| {
-        let file = Arc::new(Mutex::new(Watched { path, last, tx }));
-        let weak = Arc::downgrade(&file);
+    let session = Arc::new(Mutex::new(Session {
+        path: watch_file.clone(),
+        last,
+        tx,
+    }));
+    let app = App {
+        has_file,
+        can_save,
+        session: session.clone(),
+        base,
+        latest,
+    };
+    if let Some(q) = initial_options {
+        let result = app.present(&q);
+        if result["ok"] != true {
+            return Err(result);
+        }
+    }
+    if watch_file.is_some() {
+        let weak = Arc::downgrade(&session);
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_millis(250)).await;
@@ -218,8 +389,7 @@ pub async fn start(
                     .unwrap();
             }
         });
-        file
-    });
+    }
     let health = move || async move {
         let workers = tokio::task::spawn_blocking(trustle_worker::available_workers)
             .await
@@ -246,6 +416,11 @@ pub async fn start(
             "/api/examples",
             get(|| async { Json(api("examples", &json!({}), None, "")) }),
         )
+        .route(
+            "/api/options",
+            get(get_options).post(change_options).delete(clear_options),
+        )
+        .route("/api/options/select", post(change_options))
         .route("/api/live", get(live))
         .route("/api/{action}", post(call))
         .route("/mcp", post(rpc))
@@ -257,15 +432,9 @@ pub async fn start(
                 next.run(req).await
             },
         ))
-        .with_state(App {
-            has_file,
-            can_save,
-            watched,
-            base: base.clone(),
-            latest,
-        });
+        .with_state(app.clone());
     Ok((
-        base,
+        app,
         tokio::spawn(async move { axum::serve(listener, router).await }),
     ))
 }

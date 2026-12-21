@@ -75,7 +75,7 @@ fn same_report_across_processes() {
         "/mcp",
         json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
     ));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 8);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 10);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sample.trustle");
     for (src, exit) in [(BUGGY, 1), (LOGIN, 0), ("model bad", 1)] {
@@ -207,6 +207,21 @@ fn unspecified_bind_keeps_watching_but_disables_save() {
     let addr = &bound.replace("0.0.0.0", "127.0.0.1");
     assert_eq!(
         decode(&request(addr, "GET", "/health", Value::Null))["data"]["can_save"],
+        false
+    );
+    let mut q = proposals();
+    q["base_source"] = json!(LOGIN);
+    assert_eq!(
+        decode(&request(addr, "POST", "/api/options", q))["ok"],
+        true
+    );
+    assert_eq!(
+        decode(&request(
+            addr,
+            "POST",
+            "/api/options/select",
+            json!({"option_id":"b","base_source":LOGIN})
+        ))["ok"],
         false
     );
     let mut events = live_events(addr);
@@ -509,4 +524,166 @@ fn format_rechecks_generated_source() {
         json!({"ir":ir,"expressions":{"transition":5,"guard":"","effects":[["fail_count","0"]]}}),
     );
     assert_eq!(fixed["status"], "passed");
+}
+
+fn proposals() -> Value {
+    json!({"question":"どちら？","base_source":BUGGY,"options":[
+        {"id":"a","title":"修正","source":LOGIN},{"id":"b","title":"現状","source":BUGGY}]})
+}
+fn tool(name: &str, args: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}})
+}
+
+#[test]
+fn register_select_and_clear_are_shared_by_http_sse_and_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("model.trustle");
+    std::fs::write(&path, BUGGY).unwrap();
+    let (_server, addr) = watch_server("127.0.0.1", &path);
+    let post = |url: &str, q| decode(&request(&addr, "POST", url, q));
+    let mut events = live_events(&addr);
+    let initial = events.next().unwrap();
+    assert_eq!(initial["data"]["options"]["auto"], true);
+    let registered = post("/api/options", proposals());
+    assert_eq!(
+        registered["data"]["options_set"],
+        events.next().unwrap()["data"]["options"]
+    );
+    let rpc =
+        |name, args| post("/mcp", tool(name, args))["result"]["structuredContent"]["data"].clone();
+    assert_eq!(rpc("get_selection", json!({}))["selected"], false);
+    let presented = rpc("present_options", proposals());
+    assert_eq!(presented["preview_url"], format!("http://{addr}"));
+    assert_eq!(presented["options_set"]["options"][1]["check"]["ok"], false);
+    assert_eq!(
+        events.next().unwrap()["data"]["options"],
+        presented["options_set"]
+    );
+    let select = "/api/options/select";
+    let valid = json!({"option_id":"a","base_source":BUGGY});
+    for host in [
+        "bad.test".to_string(),
+        format!("{addr}\r\nOrigin: http://bad.test"),
+    ] {
+        for (method, url) in [
+            ("GET", "/api/options"),
+            ("DELETE", "/api/options"),
+            ("POST", "/api/options"),
+            ("POST", select),
+        ] {
+            assert!(raw_request(&addr, method, url, &host, &valid.to_string())
+                .starts_with("HTTP/1.1 403"));
+        }
+    }
+    for q in [
+        json!({"option_id":"a"}),
+        json!({"option_id":"x","base_source":BUGGY}),
+        json!({"option_id":"a","base_source":LOGIN}),
+        json!({"option_id":"a","base_source":BUGGY,"option_source":BUGGY}),
+    ] {
+        assert_eq!(post(select, q)["diagnostics"][0]["code"], "CONFIG")
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), BUGGY);
+    let saved = post(select, valid.clone());
+    assert_eq!(saved["data"]["saved"], true);
+    assert_eq!(events.next().unwrap(), saved);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), LOGIN);
+    let result = rpc("get_selection", json!({}));
+    assert_eq!(result["selected"], true);
+    assert_eq!(result["source"], LOGIN);
+    assert_eq!(result["option_id"], "a");
+    assert_eq!(
+        decode(&request(&addr, "GET", "/api/options", Value::Null))["data"]["selection"]
+            ["selected_at"],
+        result["selected_at"]
+    );
+    assert_eq!(post("/api/options", proposals())["ok"], false);
+    assert!(
+        decode(&request(&addr, "DELETE", "/api/options", Value::Null))["data"]["selection"]
+            .is_null()
+    );
+    assert_eq!(rpc("get_selection", json!({}))["selected"], false);
+    std::fs::write(&path, BUGGY).unwrap();
+    assert_eq!(post("/api/options", proposals())["ok"], true);
+    std::fs::write(&path, "external").unwrap();
+    assert_eq!(post(select, valid)["ok"], false);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "external");
+}
+
+#[test]
+fn stdio_options_share_background_preview() {
+    let mut server = Server(
+        cli()
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut input = server.0.stdin.take().unwrap();
+    let mut lines = BufReader::new(server.0.stdout.take().unwrap()).lines();
+    let mut rpc = |name, args| {
+        writeln!(input, "{}", tool(name, args)).unwrap();
+        decode(&lines.next().unwrap().unwrap())["result"]["structuredContent"]["data"].clone()
+    };
+    let r = rpc("present_options", proposals());
+    let addr = r["preview_url"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("http://")
+        .unwrap();
+    assert_eq!(
+        decode(&request(addr, "GET", "/api/options", Value::Null))["data"]["options_set"],
+        r["options_set"]
+    );
+    assert_eq!(rpc("get_selection", json!({}))["selected"], false);
+    let selected = decode(&request(
+        addr,
+        "POST",
+        "/api/options/select",
+        json!({"base_source":BUGGY,"option_id":"a"}),
+    ));
+    assert_eq!(selected["data"]["saved"], false);
+    assert_eq!(rpc("get_selection", json!({}))["source"], LOGIN);
+}
+
+#[test]
+fn startup_options_are_evaluated_before_serving() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("options.json");
+    let mut q = proposals();
+    std::fs::write(&path, q.to_string()).unwrap();
+    let mut server = Server(
+        cli()
+            .args(["serve", "--port", "0", "--options"])
+            .arg(&path)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let base = BufReader::new(server.0.stdout.take().unwrap())
+        .lines()
+        .next()
+        .unwrap()
+        .unwrap();
+    let data = live_events(base.strip_prefix("http://").unwrap())
+        .next()
+        .unwrap()["data"]
+        .clone();
+    assert_eq!(data["source"], BUGGY);
+    assert_eq!(data["options"]["options"][0]["check"]["status"], "passed");
+    assert_eq!(data["options"]["auto"], false);
+
+    q["options"][1]["source"] = json!("bad");
+    std::fs::write(&path, q.to_string()).unwrap();
+    let bad = cli()
+        .args(["serve", "--json", "--port", "0", "--options"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(1));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bad.stdout).unwrap()["diagnostics"][0]["code"],
+        "E001"
+    );
 }

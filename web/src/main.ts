@@ -1,4 +1,5 @@
 import "./style.css";
+import { panel, preview, type Proposal } from "./options";
 import { Editor } from "./editor";
 import { esc, diagram, type Model } from "./diagram";
 import {
@@ -86,7 +87,9 @@ function rules(
     <button id="feedback">AI への修正依頼をコピー</button></section>`;
 }
 
-async function display(r: Report) {
+async function display(base: Report, proposal?: Proposal) {
+  const r = proposal ? preview(proposal) : base;
+  const options = editor.options;
   const rev = ++revision;
   clearTimeout(timer);
   const { ir: m, source, states_checked: count } = r.data;
@@ -153,12 +156,20 @@ async function display(r: Report) {
     ${!editor.active && trace.length > 1 ? '<button id="play">▶　抜け道を再生</button>' : ""}</div>`
         : ""
     }
+    ${options?.options.length ? panel(base, options, proposal) : ""}
     <div class="layout">
     <section class="map">${editor.toolbar()}<div id="chart"></div>
-    <div class="legend"><span>${editor.active ? "青は選択中" : "太枠は現在地"}</span>${trace.length ? '<span class="red">赤は抜け道の順番</span>' : ""}</div>${editor.exports()}</section>
+    <div class="legend"><span>${editor.active ? "青は選択中" : "太枠は現在地"}</span>${trace.length ? '<span class="red">赤は抜け道の順番</span>' : ""}${proposal ? '<span class="blue">青はこの案で変わる部分</span><span class="dashed">点線は消える部分</span>' : ""}</div>${editor.exports()}</section>
     <section id="controls" aria-live="polite"></section></div>
     ${rules(m, ex.data.lines, failed, partial, title)}
     <details><summary>AI 用の元テキスト</summary><pre>${esc(source)}</pre></details>`;
+  if (options) {
+    app.querySelectorAll<HTMLButtonElement>("[data-preview]").forEach((btn) => {
+      btn.onclick = () =>
+        editor.compare(base, options.options[Number(btn.dataset.preview)]);
+    });
+    if (proposal) el("adopt").onclick = () => editor.adopt(base, proposal);
+  }
   const branch = (s: { transition: number | null }) => "@" + s.transition;
   let history = start?.data.steps ?? [];
   let playing = false;
@@ -168,7 +179,13 @@ async function display(r: Report) {
   function draw() {
     const now = history.at(-1)!;
     const disabled = playing ? "disabled" : "";
-    el("chart").innerHTML = diagram(m, trace, now.state);
+    el("chart").innerHTML = diagram(
+      m,
+      trace,
+      now.state,
+      undefined,
+      proposal && { base: base.data.ir, diff: proposal.diff },
+    );
     if (play)
       play.textContent = playing
         ? `■　再生中 ${now.step} / ${trace.length - 1}`
@@ -237,11 +254,12 @@ async function display(r: Report) {
           .join(" → ");
     if (steps) lines.push(`操作の順番は「${steps}」です。`);
     if (incomplete) lines.push("探索は途中で止まっています。");
-    if (editor.active) lines.push("", source);
+    if (editor.active || !base.data.can_save || proposal)
+      lines.push("", source);
     return copy(lines.join("\n"));
   };
   if (!editor.active) draw();
-  editor.mount(trace);
+  editor.mount(trace, !!proposal);
 }
 connect((r) =>
   editor.receive(r).catch(() => message("表示を更新できませんでした")),

@@ -1,5 +1,6 @@
 import demo from "../../examples/login-lock-buggy.trustle?raw";
 import type { Step, Model } from "./diagram";
+import type { OptionSet, Proposal } from "./options";
 export type Diagnostic = {
   code: string;
   summary_ja: string;
@@ -13,6 +14,9 @@ export type Report = {
   data: {
     source: string;
     can_save?: boolean;
+    can_select?: boolean;
+    selection?: { selected_id: string };
+    options?: OptionSet;
     saved?: boolean;
     ir: Model;
     states_checked: number;
@@ -43,7 +47,26 @@ export function format(ir: Model, expressions?: object) {
 export function save(source: string, base_source: string) {
   return send("save", { source, base_source });
 }
-async function send(action: string, payload: object): Promise<Report> {
+export function select(p: Proposal, base_source: string) {
+  return send("options/select", {
+    option_id: p.id,
+    option_source: p.source,
+    base_source,
+  });
+}
+export async function localReport(source: string) {
+  const report = await request("check", source);
+  report.data.source = source;
+  if (report.diagnostics.some((d) => d.code === "E101")) {
+    const result = await send<{ ok: boolean; data: OptionSet }>("suggest", {
+      source,
+    });
+    if (result.ok && result.data.options.length)
+      report.data.options = result.data;
+  }
+  return report;
+}
+async function send<T = Report>(action: string, payload: object): Promise<T> {
   const body = JSON.stringify({ action, ...payload });
   if (wasm) {
     const input = new TextEncoder().encode(body);
@@ -118,9 +141,7 @@ export async function connect(show: (r: Report) => void) {
   if (hash || wasm) {
     mode.textContent = hash ? "共有された設計" : "ブラウザで確認中";
     const source = hash ? await unpack(hash) : demo;
-    const report = await request("check", source);
-    report.data.source = source;
-    show(report);
+    show(await localReport(source));
   } else {
     const live = new EventSource("./api/live");
     live.onmessage = (e) => {

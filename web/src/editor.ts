@@ -5,7 +5,8 @@ import {
   type Selection,
   type Step,
 } from "./diagram";
-import { format, save, type Report } from "./transport";
+import type { Proposal } from "./options";
+import { format, localReport, select, save, type Report } from "./transport";
 import { bindTemplate, panel } from "./forms";
 
 const el = (id: string) => document.getElementById(id)!;
@@ -43,27 +44,72 @@ export class Editor {
   private connecting = false;
   private from?: number;
   private busy = false;
+  private pending?: Report;
   private draft = false;
 
   constructor(
-    private display: (r: Report) => Promise<void>,
+    private display: (r: Report, p?: Proposal) => Promise<void>,
     private message: (text: string) => void,
   ) {}
   get dirty() {
     return this.draft || this.current?.data.source !== this.disk?.data.source;
   }
   async receive(r: Report) {
+    if (this.busy) {
+      this.pending = r;
+      return;
+    }
     if (this.disk && r.data.source === this.disk.data.source) {
       this.external = undefined;
+      const changed =
+        JSON.stringify(this.disk.data.options) !==
+        JSON.stringify(r.data.options);
+      // Retain object identity on SSE reconnect so the open card stays usable.
+      if (!changed) r.data.options = this.disk.data.options;
+      this.disk = r;
+      if (changed && !this.active && !this.dirty)
+        await this.display(this.current);
       this.status();
       return;
     }
-    if (this.dirty || this.busy) {
+    if (this.dirty) {
       this.external = r;
       this.status();
       return;
     }
     await this.load(r);
+  }
+  get options() {
+    if (!this.active && !this.dirty && !this.external)
+      return this.disk.data.options;
+  }
+  compare(base: Report, p?: Proposal) {
+    if (
+      base !== this.current ||
+      !this.options ||
+      (p && !this.options.options.includes(p))
+    )
+      return;
+    void this.run(() => this.display(base, p));
+  }
+  adopt(base: Report, p: Proposal) {
+    if (base !== this.current || !this.options?.options.includes(p)) return;
+    void this.run(async () => {
+      const remote = this.disk.data.can_save || this.disk.data.can_select;
+      const r = remote
+        ? await select(p, base.data.source)
+        : await localReport(p.source);
+      if (!r.data.ir || (remote && r.data.selection?.selected_id !== p.id))
+        return this.error(
+          r.diagnostics[0]?.summary_ja ?? "採用できませんでした",
+        );
+      await this.load(r);
+      this.message(
+        r.data.saved
+          ? "採用してファイルに保存しました"
+          : "採用しました（共有リンクや .trustle 保存で持ち帰れます）",
+      );
+    });
   }
   private async load(r: Report) {
     this.disk = this.original = this.current = r;
@@ -136,6 +182,13 @@ export class Editor {
       this.busy = false;
       el("app").inert = false;
       this.status();
+      if (this.pending) {
+        const update = this.pending;
+        this.pending = undefined;
+        await this.receive(update).catch(() =>
+          this.error("表示を更新できませんでした"),
+        );
+      }
     }
   }
   private error(text: string) {
@@ -169,7 +222,7 @@ export class Editor {
     if (this.external?.data.source === r.data.source) this.external = undefined;
     this.message("保存しました");
   }
-  mount(trace: Step[]) {
+  mount(trace: Step[], previewing = false) {
     const m = this.current.data.ir;
     this.status();
     el("external").onclick = () => {
@@ -180,6 +233,7 @@ export class Editor {
         void this.run(() => this.load(this.external!));
       }
     };
+    (el("toggle") as HTMLButtonElement).disabled = previewing;
     el("toggle").onclick = () => {
       if (!this.discard()) return;
       if (!this.active && hasUnsafeInteger(m))
