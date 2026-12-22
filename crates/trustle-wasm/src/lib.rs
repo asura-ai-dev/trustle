@@ -8,6 +8,15 @@ pub fn run(input: &str) -> Value {
         return config("引数はオブジェクトで指定してください");
     }
     let action = q["action"].as_str().unwrap_or("check");
+    // Same snapshot as GET /api/options, with no server selection or URL.
+    if action == "options" {
+        let mut result = options_request(action, &q);
+        if result["ok"] == true {
+            let set = result["data"].take();
+            result["data"] = serde_json::json!({"options_set":set,"selection":null});
+        }
+        return result;
+    }
     if matches!(action, "suggest" | "evaluate_options") {
         return options_request(action, &q);
     }
@@ -67,6 +76,16 @@ mod tests {
             report["data"]["source"],
             trustle_core::to_source(&trustle_core::parse(LOGIN).unwrap())
         );
+        ir["states"][0]["note"] = json!("開始");
+        ir["states"][0]["files"] = json!(["src/login.rs"]);
+        let enriched = format(&ir);
+        let checked = run(&json!({"source":enriched["data"]["source"]}).to_string());
+        assert_eq!(checked["data"]["ir"], enriched["data"]["ir"]);
+        assert_eq!(
+            checked["data"]["ir"]["states"][0]["files"],
+            json!(["src/login.rs"])
+        );
+        assert_eq!(checked["data"]["ir"]["states"][0]["note"], "開始");
         ir["initial"] = json!("unknown");
         assert_eq!(format(&ir)["diagnostics"][0]["code"], "E001");
         assert_eq!(format(&Value::Null)["diagnostics"][0]["code"], "CONFIG");

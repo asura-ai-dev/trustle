@@ -9,6 +9,7 @@ pub const SPEC: &str = r#"AI が設計を書き、抜け道を直し、人に図
 
 model id "タイトル"
 states { id "状態名", ... }
+状態名の後に note "短い補足" files ["src/main.rs", "README.md"] をこの順で追加可（各項目は任意、図の説明用）。
 initial 状態id
 terminal 状態id （任意。操作のない終了状態ごとに宣言）
 var id: int(下限..上限) = 初期値 "名前" または var id: bool = false "名前"
@@ -53,6 +54,10 @@ pub struct State {
     pub label: String,
     #[serde(default)]
     pub terminal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
     pub span: Span,
 }
 record!(Variable{id:String,label:String,kind:Kind,min:Option<i64>,max:Option<i64>,init:Scalar,span:Span});

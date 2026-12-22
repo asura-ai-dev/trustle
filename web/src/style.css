@@ -130,7 +130,7 @@ h3 {
   color: #b42d36;
 }
 .bad {
-  background: #ffe6e5;
+  background: white;
 }
 .warn {
   color: #885600;
@@ -156,7 +156,7 @@ summary {
   color: #182f42;
   background: #ffffff;
   border: 1px solid var(--border);
-  border-left: 4px solid #c9373f;
+  border-left: 4px solid #ad4941;
 }
 .alert.warn {
   border-left-color: #c87a00;
@@ -167,13 +167,13 @@ summary {
 }
 #play {
   color: white;
-  background: #bd343e;
+  background: #31495e;
   border: 0;
   white-space: nowrap;
   padding: 11px 19px;
 }
 #play:hover {
-  background: #9d2630;
+  background: #182f42;
 }
 .layout {
   display: grid;
@@ -206,6 +206,9 @@ section {
     radial-gradient(#dae3e9 0.8px, transparent 1px) 0 0/17px 17px,
     #fafcfe;
   border-block: 1px solid #ebf0f6;
+}
+#chart:not(.fit) svg {
+  min-width: var(--diagram-width);
 }
 #chart svg {
   width: 100%;
@@ -546,7 +549,7 @@ pre {
   margin-top: 12px;
 }
 #edit-error:not(:empty) {
-  border-left: 4px solid #c9373f;
+  border-left: 4px solid #c87a00;
   padding-left: 12px;
   margin-bottom: 14px;
   color: #922c33;
@@ -725,4 +728,171 @@ pre {
     flex-direction: column;
     align-items: stretch;
   }
+}
+
+.options h3 {
+  margin: 24px 0 12px;
+  font-size: 16px;
+}
+.comparison-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr));
+  gap: 14px;
+}
+.comparison {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  min-width: 0;
+  padding: 16px 20px;
+  background: white;
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--green);
+  border-radius: 12px;
+  font-size: 14px;
+}
+.comparison ul {
+  padding-left: 1.25em;
+  margin: 10px 0 16px;
+  display: grid;
+  gap: 5px;
+  color: #42566b;
+}
+@media (min-width: 850px) {
+  .comparison:only-child ul {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 36px;
+  }
+}
+.comparison button {
+  margin-top: auto;
+  color: #194dc1;
+}
+.comparison:has([aria-pressed="true"]) {
+  border-left-color: #2563eb;
+}
+.compare-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 22px 0 12px;
+  font-size: 14px;
+}
+.compare-pills button {
+  border-radius: 24px;
+}
+.compare-pills button[aria-pressed="true"] {
+  background: #194dc1;
+  border-color: #194dc1;
+  color: white;
+}
+#diff-summary {
+  scroll-margin-top: 16px;
+  font-size: 14px;
+  line-height: 1.85;
+  color: #42566b;
+}
+#diff-summary strong {
+  color: #194dc1;
+}
+#diff-summary ul {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding-left: 1.4em;
+}
+@media (max-width: 600px) {
+  .comparison {
+    padding: 14px;
+  }
+  .comparison button,
+  .compare-pills strong {
+    width: 100%;
+  }
+}
+
+.layout:has(.grid-map) {
+  grid-template-columns: minmax(0, 1fr);
+}
+#chart:has(.grid-map) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-height: none;
+  min-height: 0;
+  padding-block: 6px;
+}
+[data-tip]:not(.pick) {
+  cursor: help;
+}
+[data-tip]:focus-visible {
+  outline: 3px solid #2563eb;
+  outline-offset: 4px;
+  border-radius: 10px;
+}
+#state-tip {
+  position: fixed;
+  z-index: 10;
+  pointer-events: none;
+  width: 320px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  border-left: 4px solid var(--green);
+  box-shadow:
+    0 5px 24px #1c38542b,
+    0 1px 4px #183e5014;
+  background: white;
+  color: #182f42;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+#state-tip small {
+  display: block;
+  color: var(--green);
+}
+#state-tip p {
+  margin-top: 6px;
+}
+#state-tip code {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px 7px;
+  margin-top: 6px;
+  background: #f0f5fa;
+  border-radius: 5px;
+  font-size: 13px;
+}
+.route-id {
+  pointer-events: none;
+}
+.route-key {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 10px 18px;
+  margin: 6px 0 0;
+  padding: 16px;
+  background: white;
+  font-size: 14px;
+}
+.route-key li {
+  display: flex;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.route-key b {
+  flex: none;
+  border-radius: 50%;
+  background: #435974;
+  color: white;
+  width: 22px;
+  height: 22px;
+  text-align: center;
+}
+.route-key span {
+  display: block;
+}
+.route-key .selected {
+  background: #deedff;
 }

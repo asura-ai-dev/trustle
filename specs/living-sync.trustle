@@ -1,0 +1,51 @@
+model living_sync "育つ設計ページの自動更新"
+states {
+  idle "待機中（手元と公開中の正本にずれなし）" note "手元の設計と公開ページの版が一致しています。" files [".trustle-living/index.html", ".trustle-living/ledger.json"],
+  changed "設計が書き換えられた（まだ反映前）" note "設計を保存しました。公開ページにはまだ反映されていません。" files ["specs/living-sync.trustle", ".trustle-living/index.html"],
+  checking "自動チェック中" note "変更後の設計が守るべき条件を満たすか検査します。" files ["specs/living-sync.trustle"],
+  staging "新しい版を別の場所に下書き中" note "次の版を準備し、書き終えてから公開ページと台帳を差し替えます。" files [".trustle-living/index.html", ".trustle-living/ledger.json"],
+  held "作業中の変更あり（抜け道あり・正本は前の版のまま）" note "抜け道が見つかったため、前の版を公開したまま設計の修正を待ちます。" files ["specs/living-sync.trustle", ".trustle-living/index.html"],
+  waiting "確認待ち（自動更新が失敗・時間切れ）" note "失敗の記録を確認し、次の機会にもう一度検査します。" files [".trustle-living/hook.log", "specs/living-sync.trustle"],
+  proving "Rattle 証明の実行中" note "対象の版を Rattle で証明し、結果を台帳に記録します。" files ["specs/living-sync.trustle", ".trustle-living/ledger.json"]
+}
+initial idle
+var leak: bool = false "手元の設計に抜け道がある"
+var pub: bool = false "公開中の正本がある"
+var pub_leak: bool = false "公開中の正本に抜け道がある"
+var intact: bool = true "公開中の正本が壊れていない"
+var ready: bool = false "新しい版の下書きが最後まで書けている"
+var proved: bool = false "「Rattle 証明済み」の印が出ている"
+var stale: bool = false "「変更あり・要再証明」の印が出ている"
+var recovered: bool = false "証明が外れたあと、再び証明済みに戻った"
+var warn: bool = false "手元の設計に注意がある"
+var pub_warn: bool = false "公開中の正本に注意の印が付いている"
+on edit_ok "設計を書き換える（抜け道も注意もなし）" from idle -> changed do leak = false; warn = false; stale = stale || proved; proved = false; recovered = false
+on edit_ok "設計を書き換える（抜け道も注意もなし）" from held -> changed do leak = false; warn = false; stale = stale || proved; proved = false; recovered = false
+on edit_ok "設計を書き換える（抜け道も注意もなし）" from waiting -> changed do leak = false; warn = false; stale = stale || proved; proved = false; recovered = false
+on edit_ok "設計を書き換える（抜け道も注意もなし）" from proving -> changed do leak = false; warn = false; stale = stale || proved; proved = false; recovered = false
+on edit_warn "設計を書き換える（注意あり）" from idle -> changed do leak = false; warn = true; stale = stale || proved; proved = false; recovered = false
+on edit_warn "設計を書き換える（注意あり）" from held -> changed do leak = false; warn = true; stale = stale || proved; proved = false; recovered = false
+on edit_warn "設計を書き換える（注意あり）" from waiting -> changed do leak = false; warn = true; stale = stale || proved; proved = false; recovered = false
+on edit_warn "設計を書き換える（注意あり）" from proving -> changed do leak = false; warn = true; stale = stale || proved; proved = false; recovered = false
+on edit_bad "設計を書き換える（抜け道あり）" from idle -> changed do leak = true; warn = false; stale = stale || proved; proved = false; recovered = false
+on edit_bad "設計を書き換える（抜け道あり）" from held -> changed do leak = true; warn = false; stale = stale || proved; proved = false; recovered = false
+on edit_bad "設計を書き換える（抜け道あり）" from waiting -> changed do leak = true; warn = false; stale = stale || proved; proved = false; recovered = false
+on edit_bad "設計を書き換える（抜け道あり）" from proving -> changed do leak = true; warn = false; stale = stale || proved; proved = false; recovered = false
+on start_check "自動更新が動き出す" from changed -> checking do ready = false
+on found_leak "抜け道が見つかり、正本には載せない" from checking when leak -> held
+on pass "チェックを通る" from checking when !leak -> staging
+on check_timeout "チェックが失敗・時間切れになる" from checking -> waiting do ready = false
+on stage_done "下書きを最後まで書き終える" from staging when !ready -> staging do ready = true
+on stage_fail "下書きの途中で失敗・時間切れになる" from staging -> waiting do ready = false
+on publish "正本を新しい版に差し替えて公開する" from staging when ready && !leak -> idle do pub = true; pub_leak = leak; pub_warn = warn; intact = ready; ready = false
+on retry "次の機会にもう一度チェックする" from waiting -> checking do ready = false
+on prove_start "Rattle 証明を始める" from idle when pub && !proved -> proving
+on prove_ok "証明が通る" from proving -> idle do proved = true; recovered = stale; stale = false
+on prove_ng "証明が通らない" from proving -> idle
+invariant no_leak_public "抜け道がある設計を公開中の正本として出さない": !pub_leak
+invariant no_old_proof "設計が変わったら「Rattle 証明済み」のまま残さない": (state != idle => !proved) && !(proved && stale)
+invariant safe_on_fail "自動更新が失敗・時間切れでも公開中の正本は壊れない": intact && (state == waiting => !ready)
+invariant warn_badge "注意がある版を載せるときは必ず注意の印を付ける": ((state == idle || state == proving) && pub && warn) => pub_warn
+reachable goal_proved "公開中で Rattle 証明済みになれる": state == idle && pub && proved
+reachable goal_recover "変更で証明が外れても、再チェックと再証明で証明済みに戻れる": state == idle && pub && proved && recovered
+reachable goal_warn "注意がある版も、注意の印付きで公開できる": state == idle && pub && pub_warn

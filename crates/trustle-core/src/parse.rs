@@ -381,9 +381,23 @@ impl Parser {
                 return Err(t.error("状態が重複しています"));
             }
             let label = self.label()?;
+            let note = self.eat("note").then(|| self.label()).transpose()?;
+            let mut files = Vec::new();
+            if self.eat("files") {
+                self.need("[")?;
+                while !self.eat("]") {
+                    files.push(self.label()?);
+                    if self.eat("]") {
+                        break;
+                    }
+                    self.need(",")?;
+                }
+            }
             self.model.states.push(State {
                 id: t.v,
                 label,
+                note,
+                files,
                 span: t.at,
                 terminal: false,
             });
@@ -491,4 +505,21 @@ pub fn parse_expression(m: &SpecIr, text: &str, kind: Kind) -> Result<Expr> {
         return Err(parser.cur().error("式の後に余分な文字があります"));
     }
     Ok(expr)
+}
+
+#[test]
+fn state_details_round_trip_without_reserving_ids() {
+    let src = r#"model m "例" states {
+        note "前" note "引用\"と改行\n" files ["a,b", "dir/設計#1"],
+        files "後" files ["a"], old "旧", n "注" note "説明"
+    } initial note"#;
+    let m = parse(src).unwrap();
+    assert_eq!(m.states[0].note.as_deref(), Some("引用\"と改行\n"));
+    assert_eq!(m.states[0].files, ["a,b", "dir/設計#1"]);
+    let old = serde_json::to_value(&m.states[2]).unwrap();
+    assert!(old.get("files").is_none() && old.get("note").is_none());
+    let canonical = to_source(&m);
+    assert_eq!(to_source(&parse(&canonical).unwrap()), canonical);
+    assert!(parse(&src.replace("files [", "files ")).is_err());
+    assert!(parse(&src.replace("note \"説明\"", "note 1")).is_err());
 }

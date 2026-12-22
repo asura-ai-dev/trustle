@@ -21,3 +21,6 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 base64 = "0.22"
 flate2 = "1"
 tempfile = "3"
+
+[dev-dependencies]
+trustle-wasm = { path = "../trustle-wasm" }

@@ -121,7 +121,16 @@ pub fn to_source(m: &SpecIr) -> String {
         quote(&m.title),
         m.states
             .iter()
-            .map(|v| format!("{} {}", v.id, quote(&v.label)))
+            .map(|v| {
+                let mut state = format!("{} {}", v.id, quote(&v.label));
+                if let Some(note) = &v.note {
+                    write!(state, " note {}", quote(note)).unwrap();
+                }
+                if !v.files.is_empty() {
+                    write!(state, " files {}", serde_json::to_string(&v.files).unwrap()).unwrap();
+                }
+                state
+            })
             .collect::<Vec<_>>()
             .join(", "),
         m.initial

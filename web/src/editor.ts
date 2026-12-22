@@ -1,5 +1,6 @@
 import {
   diagram,
+  diagramViewport,
   type Expr,
   type Model,
   type Selection,
@@ -48,7 +49,11 @@ export class Editor {
   private draft = false;
 
   constructor(
-    private display: (r: Report, p?: Proposal) => Promise<void>,
+    private display: (
+      r: Report,
+      p?: Proposal,
+      other?: Proposal,
+    ) => Promise<void>,
     private message: (text: string) => void,
   ) {}
   get dirty() {
@@ -83,14 +88,14 @@ export class Editor {
     if (!this.active && !this.dirty && !this.external)
       return this.disk.data.options;
   }
-  compare(base: Report, p?: Proposal) {
+  compare(base: Report, p?: Proposal, other?: Proposal) {
     if (
       base !== this.current ||
       !this.options ||
       (p && !this.options.options.includes(p))
     )
       return;
-    void this.run(() => this.display(base, p));
+    void this.run(() => this.display(base, p, other));
   }
   adopt(base: Report, p: Proposal) {
     if (base !== this.current || !this.options?.options.includes(p)) return;
@@ -322,23 +327,10 @@ export class Editor {
       )
         el("controls").scrollIntoView({ block: "nearest" });
     };
-    const draw = () => {
-      this.status();
+    const drawDiagram = () => {
       el("chart").innerHTML = diagram(m, trace, m.initial, {
         selection: this.selection,
       });
-      el("connect").textContent = this.connecting
-        ? "キャンセル"
-        : "→ 矢印を引く";
-      el("guide").textContent = !this.connecting
-        ? ""
-        : this.from === undefined
-          ? "出発元の状態を選んでください"
-          : "行き先の状態を選んでください";
-      el("controls").innerHTML = panel(
-        m,
-        this.connecting ? undefined : this.selection,
-      );
       document
         .querySelectorAll<HTMLElement>("[data-state],[data-edge],[data-rule]")
         .forEach((node) => {
@@ -352,6 +344,22 @@ export class Editor {
             choose({ kind, index: Number(node.dataset[kind]) });
           };
         });
+    };
+    const draw = () => {
+      this.status();
+      el("connect").textContent = this.connecting
+        ? "キャンセル"
+        : "→ 矢印を引く";
+      el("guide").textContent = !this.connecting
+        ? ""
+        : this.from === undefined
+          ? "出発元の状態を選んでください"
+          : "行き先の状態を選んでください";
+      el("controls").innerHTML = panel(
+        m,
+        this.connecting ? undefined : this.selection,
+      );
+      drawDiagram();
       if (this.selection && !this.connecting) {
         el("deselect").onclick = () => choose();
         this.bindForm(m, this.selection);
@@ -368,6 +376,7 @@ export class Editor {
         };
       });
     draw();
+    diagramViewport.onchange = drawDiagram;
   }
   private bindForm(m: Model, selection: Selection) {
     const { kind, index } = selection;

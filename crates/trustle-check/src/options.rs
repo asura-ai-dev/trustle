@@ -68,6 +68,33 @@ fn rules_changed(a: &[Rule], b: &[Rule]) -> bool {
             .any(|r| !b.iter().any(|s| r.id == s.id && r.expr == s.expr))
 }
 
+// Keep the complete lists in the diff and only a few examples in the preview.
+fn summarize<'a>(
+    summary: &mut Vec<String>,
+    kind: &str,
+    action: &str,
+    mut labels: impl Iterator<Item = &'a str>,
+) {
+    let Some(first) = labels.next() else { return };
+    let mut names = format!("「{first}」");
+    let mut more = 0;
+    let mut second = None;
+    for label in labels {
+        more += 1;
+        if second.is_none() && label != first {
+            second = Some(label);
+        }
+    }
+    if let Some(label) = second {
+        names.push_str(&format!("、「{label}」"));
+        more -= 1;
+    }
+    if more > 0 {
+        names.push_str(&format!("ほか{more}件"));
+    }
+    summary.push(format!("{kind}{names}を{action}します"));
+}
+
 fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
     let states = |m: &SpecIr, other: &SpecIr| {
         m.states
@@ -86,10 +113,12 @@ fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
                 o.id == s.id
                     && (o.label != s.label
                         || o.terminal != s.terminal
+                        || o.note != s.note
+                        || o.files != s.files
                         || (a.initial == s.id) != (b.initial == s.id))
             })
         })
-        .map(|s| &s.id)
+        .map(|s| s.id.clone())
         .collect();
 
     // An event may have several branches. Reserve exact matches before pairing
@@ -128,6 +157,35 @@ fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
     let mut summary = vec![];
     let remaining = after["errors"].as_u64().unwrap();
 
+    let mut added_invariants = vec![];
+    let mut changed_invariants = vec![];
+    for rule in &b.invariants {
+        match a.invariants.iter().find(|old| old.id == rule.id) {
+            None => added_invariants.push(rule),
+            Some(old) if old.expr != rule.expr || old.label != rule.label => {
+                changed_invariants.push(rule)
+            }
+            _ => (),
+        }
+    }
+    let removed_invariants: Vec<_> = a
+        .invariants
+        .iter()
+        .filter(|old| !b.invariants.iter().any(|rule| rule.id == old.id))
+        .collect();
+    let mut promises = |rules: Vec<&Rule>, action| {
+        summarize(
+            &mut summary,
+            "守る約束",
+            action,
+            rules.iter().map(|rule| rule.label.as_str()),
+        );
+        rules.iter().map(|rule| rule.id.clone()).collect::<Vec<_>>()
+    };
+    let added_invariants = promises(added_invariants, "追加");
+    let removed_invariants = promises(removed_invariants, "削除");
+    let changed_invariants = promises(changed_invariants, "変更");
+    // Label edits belong in the preview, but do not change the requirements.
     let invariants_changed = rules_changed(&a.invariants, &b.invariants);
     let reachables_changed = rules_changed(&a.reachables, &b.reachables);
     // Changed requirements or a truncated search cannot establish a fix.
@@ -136,9 +194,6 @@ fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
     } else {
         before["errors"].as_u64().unwrap().saturating_sub(remaining)
     };
-    if invariants_changed {
-        summary.push("守る約束が変わります。条件を確認してください".to_owned());
-    }
     if reachables_changed {
         summary.push("到達したい目標が変わります（前提の変更に注意）".to_owned());
     }
@@ -148,13 +203,25 @@ fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
         summary.push(format!("赤い抜け道 {resolved} 件が解消します"));
     }
 
+    for (model, ids, action) in [
+        (b, &added_states, "追加"),
+        (a, &removed_states, "削除"),
+        (b, &changed_states, "変更"),
+    ] {
+        summarize(
+            &mut summary,
+            "状態",
+            action,
+            ids.iter().map(|id| model.state_label(id)),
+        );
+    }
+
     let mut added_vars = vec![];
     let mut removed_vars = vec![];
     let mut changed_vars = vec![];
     for v in &b.vars {
         let Some(old) = a.vars.iter().find(|o| o.id == v.id) else {
             added_vars.push(&v.id);
-            summary.push(format!("変数「{}」を追加します", v.label));
             continue;
         };
         let mut fields = vec![];
@@ -167,22 +234,48 @@ fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
         if (old.min, old.max) != (v.min, v.max) {
             fields.push("範囲");
         }
-        if !fields.is_empty() {
+        if !fields.is_empty() || old.label != v.label {
             changed_vars.push(&v.id);
-            summary.push(format!(
-                "変数「{}」の{}が変わります",
-                v.label,
-                fields.join("と")
-            ));
+            if changed_vars.len() == 1 {
+                if old.label != v.label {
+                    summary.push(format!(
+                        "変数「{}」の名前を「{}」に変更します",
+                        old.label, v.label
+                    ));
+                }
+                if !fields.is_empty() {
+                    summary.push(format!(
+                        "変数「{}」の{}が変わります",
+                        v.label,
+                        fields.join("と")
+                    ));
+                }
+            }
         }
     }
     for v in &a.vars {
         if !b.vars.iter().any(|o| o.id == v.id) {
             removed_vars.push(&v.id);
-            summary.push(format!("変数「{}」を削除します", v.label));
         }
     }
 
+    for (model, ids, action) in [(b, &added_vars, "追加"), (a, &removed_vars, "削除")] {
+        summarize(
+            &mut summary,
+            "変数",
+            action,
+            ids.iter().map(|id| model.variable(id).label.as_str()),
+        );
+    }
+    if changed_vars.len() > 1 {
+        summary.push(format!(
+            "ほか{}件の変数も変わります",
+            changed_vars.len() - 1
+        ));
+    }
+
+    let mut examples: Vec<(String, usize)> = vec![];
+    let mut other_changes = 0;
     for (j, t) in b.transitions.iter().enumerate() {
         let Some(i) = pairs[j] else {
             added.push(edge(t, j));
@@ -205,7 +298,7 @@ fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
             ))
         }
         if s.guard != t.guard {
-            changes.push("操作できる条件が".into())
+            changes.push("実行条件が".into())
         }
         if s.effects != t.effects {
             changes.push("操作後の値が".into())
@@ -216,18 +309,29 @@ fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
         if changes.is_empty() {
             continue;
         }
-        if changed.is_empty() {
-            summary.push(format!(
-                "「{}」の{}変わります",
-                t.label,
-                changes.join("変わり、")
-            ))
+        let line = format!(
+            "操作「{}」の{}変わります",
+            t.label,
+            changes.join("変わり、")
+        );
+        if let Some((_, count)) = examples.iter_mut().find(|(text, _)| *text == line) {
+            *count += 1;
+        } else if examples.len() < 2 {
+            examples.push((line, 1));
+        } else {
+            other_changes += 1;
         }
         changed.push(
             json!({"event":t.event,"label":t.label,"before_index":i,"after_index":j,
             "before_from":s.from,"after_from":t.from,"before_to":s.to,"after_to":t.to,
             "guard_changed":s.guard!=t.guard,"effects_changed":s.effects!=t.effects}),
         );
+    }
+    for (mut line, count) in examples {
+        if count > 1 {
+            line.push_str(&format!("（{count}か所）"));
+        }
+        summary.push(line);
     }
     let removed: Vec<_> = a
         .transitions
@@ -236,27 +340,23 @@ fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
         .filter(|(i, _)| !used[*i])
         .map(|(i, t)| edge(t, i))
         .collect();
-    let mut counts = vec![];
-    for (n, text) in [
-        (added.len(), "本の矢印を追加"),
-        (removed.len(), "本の矢印を削除"),
-        (changed.len().saturating_sub(1), "本の矢印も変更"),
-        (added_states.len(), "個の状態を追加"),
-        (removed_states.len(), "個の状態を削除"),
-        (changed_states.len(), "個の状態を変更"),
-    ] {
-        if n > 0 {
-            counts.push(format!("{n}{text}"))
-        }
+    for (edges, action) in [(&added, "追加"), (&removed, "削除")] {
+        summarize(
+            &mut summary,
+            "操作",
+            action,
+            edges.iter().filter_map(|edge| edge["label"].as_str()),
+        );
     }
-    if !counts.is_empty() {
-        summary.push(counts.join("、"))
+    if other_changes > 0 {
+        summary.push(format!("ほか{other_changes}件の操作も変わります"));
     }
     if summary.is_empty() {
         summary.push("図の状態と操作に変更はありません".into())
     }
     json!({"added_states":added_states,"removed_states":removed_states,"changed_states":changed_states,
         "added_vars":added_vars,"removed_vars":removed_vars,"changed_vars":changed_vars,
+        "added_invariants":added_invariants,"removed_invariants":removed_invariants,"changed_invariants":changed_invariants,
         "invariants_changed":invariants_changed,"reachables_changed":reachables_changed,
         "added_transitions":added,"removed_transitions":removed,"changed_transitions":changed,
         "resolved_errors":resolved,"remaining_errors":remaining,"summary_ja":summary})
@@ -313,6 +413,7 @@ fn evaluate_set(
         proposals = repairs(&base, &before);
     }
     let mut options = Vec::new();
+    let mut models = Vec::new();
     for mut p in proposals {
         let m = match parse(&p.source) {
             Ok(m) => m,
@@ -333,6 +434,23 @@ fn evaluate_set(
         v["diff"] = compare(&base, &m, &before, &check);
         v["check"] = check;
         options.push(v);
+        models.push(m);
+    }
+    // Only surviving proposals participate. Reuse their check results for all
+    // directions, including when search limits made a check incomplete.
+    if options.len() > 1 {
+        for (i, candidate) in models.iter().enumerate() {
+            let mut comparisons = serde_json::Map::new();
+            for (j, other) in models.iter().enumerate() {
+                if i != j {
+                    comparisons.insert(
+                        options[j]["id"].as_str().unwrap().to_owned(),
+                        compare(other, candidate, &options[j]["check"], &options[i]["check"]),
+                    );
+                }
+            }
+            options[i]["vs_options"] = Value::Object(comparisons);
+        }
     }
     if auto {
         if let Some(best) = options
@@ -429,6 +547,80 @@ pub fn options_request(action: &str, q: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn details_change_only_the_annotated_states() {
+        let base = parse(LOGIN).unwrap();
+        let mut candidate = base.clone();
+        candidate.states[0].note = Some("説明".into());
+        candidate.states[1].files.push("login.rs".into());
+        let d = diff(&base, &candidate);
+        assert_eq!(d["changed_states"], json!(["logged_out", "logged_in"]));
+        assert_eq!(d["changed_transitions"], json!([]));
+        assert_eq!(d["invariants_changed"], false);
+    }
+
+    #[test]
+    fn summary_uses_the_first_two_distinct_labels_in_order() {
+        let mut summary = vec![];
+        summarize(&mut summary, "状態", "追加", ["A", "B", "C"].into_iter());
+        summarize(
+            &mut summary,
+            "操作",
+            "削除",
+            ["A", "A", "B", "C"].into_iter(),
+        );
+        assert_eq!(
+            summary,
+            [
+                "状態「A」、「B」ほか1件を追加します",
+                "操作「A」、「B」ほか2件を削除します",
+            ]
+        );
+    }
+
+    #[test]
+    fn repeated_transition_changes_share_one_summary_but_keep_every_edge() {
+        let a = parse(LOGIN).unwrap();
+        let mut b = a.clone();
+        for (t, label) in b
+            .transitions
+            .iter_mut()
+            .zip(["入力", "入力", "失敗", "終了", "入力"])
+        {
+            t.label = label.into();
+        }
+        let d = diff(&a, &b);
+        assert_eq!(d["changed_transitions"].as_array().unwrap().len(), 5);
+        assert_eq!(
+            d["summary_ja"],
+            json!([
+                "操作「入力」の名前が変わります（3か所）",
+                "操作「失敗」の名前が変わります",
+                "ほか1件の操作も変わります"
+            ])
+        );
+    }
+
+    #[test]
+    fn invariant_labels_do_not_hide_a_fix_but_changed_expressions_do() {
+        let buggy = parse(BUGGY).unwrap();
+        let mut fixed = parse(LOGIN).unwrap();
+        fixed.invariants[0].label = "失敗上限でログインを禁止".into();
+        let renamed = diff(&buggy, &fixed);
+        assert_eq!(
+            renamed["changed_invariants"],
+            json!([fixed.invariants[0].id])
+        );
+        assert_eq!(renamed["invariants_changed"], false);
+        assert_eq!(renamed["resolved_errors"], 1);
+
+        fixed.invariants[0].expr = fixed.invariants[1].expr.clone();
+        let changed = diff(&buggy, &fixed);
+        assert_eq!(changed["invariants_changed"], true);
+        assert_eq!(changed["resolved_errors"], 0);
+    }
+
     #[test]
     fn diff_matches_branches_even_when_reordered() {
         let a = parse(BUGGY).unwrap();
@@ -454,6 +646,83 @@ mod tests {
         );
     }
     #[test]
+    fn comparisons_are_from_every_other_option_to_the_selected_one() {
+        let first = r#"model sample "手続き"
+states { start "受付", review "審査中" }
+initial start
+terminal review
+var attempts: int(0..2) = 0 "試行回数"
+var pending: bool = false "保留"
+on submit "送信" from start -> review
+on retry "再試行" from start -> start
+invariant limit_rule "二回まで": attempts <= 2
+invariant pending_rule "保留しない": !pending"#;
+        let second = r#"model sample "手続き"
+states { start "受付", done "完了" }
+initial start
+terminal done
+var attempts: int(0..3) = 0 "試行回数"
+var consent: bool = true "同意済み"
+on cancel "取消" from start -> start
+on submit "送信" from start -> done
+invariant limit_rule "一回まで": attempts <= 1
+invariant consent_rule "同意が必要": consent"#;
+        let input = json!([
+            {"id":"alpha","title":"審査する","source":first},
+            {"id":"beta","title":"即時","source":second},
+            {"id":"gamma","title":"別案","source":first}
+        ]);
+        let result = evaluate_options(LOGIN, "どの手続き？", &input, &json!({}));
+        assert_eq!(result["ok"], true, "{result}");
+        let options = result["data"]["options"].as_array().unwrap();
+        for option in options {
+            let pairs = option["vs_options"].as_object().unwrap();
+            assert_eq!(pairs.len(), 2);
+            assert!(!pairs.contains_key(option["id"].as_str().unwrap()));
+        }
+        let d = &options[1]["vs_options"]["alpha"];
+        assert_eq!(d, &options[1]["vs_options"]["gamma"]);
+        assert_eq!(d, &diff(&parse(first).unwrap(), &parse(second).unwrap()));
+        assert_eq!(d["added_states"], json!(["done"]));
+        assert_eq!(d["removed_states"], json!(["review"]));
+        assert_eq!(d["added_transitions"][0]["index"], 0);
+        assert_eq!(d["removed_transitions"][0]["index"], 1);
+        assert_eq!(d["changed_transitions"][0]["after_index"], 1);
+        assert_eq!(d["added_invariants"], json!(["consent_rule"]));
+        assert_eq!(d["removed_invariants"], json!(["pending_rule"]));
+        assert_eq!(d["changed_invariants"], json!(["limit_rule"]));
+        assert_eq!(d["added_vars"], json!(["consent"]));
+        assert_eq!(d["removed_vars"], json!(["pending"]));
+        assert_eq!(d["changed_vars"], json!(["attempts"]));
+        let summary = d["summary_ja"].to_string();
+        for label in [
+            "審査中",
+            "完了",
+            "送信",
+            "再試行",
+            "取消",
+            "同意が必要",
+            "一回まで",
+            "試行回数",
+        ] {
+            assert!(summary.contains(label));
+        }
+        assert!(!summary.chars().any(|c| c.is_ascii_alphabetic()));
+        assert_eq!(
+            options[0]["vs_options"]["beta"]["added_states"],
+            d["removed_states"]
+        );
+        assert_eq!(
+            options[0]["vs_options"]["beta"]["removed_invariants"],
+            d["added_invariants"]
+        );
+        assert_eq!(
+            options[0]["vs_options"]["gamma"]["changed_transitions"],
+            json!([])
+        );
+    }
+
+    #[test]
     fn suggestions_require_real_improvement() {
         let r = suggest(BUGGY, &json!({}));
         let opts = r["data"]["options"].as_array().unwrap();
@@ -468,6 +737,10 @@ mod tests {
         }
         assert_eq!(
             opts[0]["diff"]["removed_transitions"][0]["event"],
+            "reset_password"
+        );
+        assert_eq!(
+            opts[1]["vs_options"]["remove"]["added_transitions"][0]["event"],
             "reset_password"
         );
         assert_eq!(opts[1]["recommended"], true);
@@ -527,6 +800,14 @@ mod tests {
         let with_var =
             |decl: &str| parse(&format!("{LOGIN}\nvar extra: {decl} \"残り回数\"")).unwrap();
         let original = with_var("int(0..3) = 1");
+        let mut renamed = original.clone();
+        renamed.vars.last_mut().unwrap().label = "残りの試行回数".into();
+        let d = diff(&original, &renamed);
+        assert_eq!(d["changed_vars"], json!(["extra"]));
+        assert_eq!(
+            d["summary_ja"],
+            json!(["変数「残り回数」の名前を「残りの試行回数」に変更します"])
+        );
         for (decl, field) in [
             ("int(0..3) = 2", "初期値"),
             ("int(1..3) = 1", "範囲"),
@@ -567,6 +848,7 @@ mod tests {
         let p = json!({"id":"x","title":"候補","source":BUGGY,"check":{"ok":true},"diff":{"remaining_errors":0}});
         let run = |xs: Value, q: Value| evaluate_options(LOGIN, "選択", &xs, &q);
         let r = run(json!([p]), json!({}));
+        assert!(r["data"]["options"][0].get("vs_options").is_none());
         assert_eq!(r["data"]["options"][0]["check"]["ok"], false);
         assert_eq!(r["data"]["options"][0]["diff"]["remaining_errors"], 1);
         assert_eq!(

@@ -1,6 +1,8 @@
+import { grid } from "./grid";
 import type { Difference } from "./options";
 import dagre from "@dagrejs/dagre";
 
+export const diagramViewport = matchMedia("(max-width: 900px)");
 type Span = { line: number; col: number };
 type Named = { id: string; label: string; span: Span };
 export type Expr =
@@ -15,7 +17,7 @@ export type Selection = { kind: "state" | "edge" | "rule"; index: number };
 export type Model = {
   id: string;
   title: string;
-  states: (Named & { terminal: boolean })[];
+  states: (Named & { terminal: boolean; note?: string; files?: string[] })[];
   initial: string;
   transitions: {
     label: string;
@@ -62,16 +64,23 @@ const words =
 function wrapLabel(text: string, limit: number) {
   const lines: string[] = [];
   while (text.length > limit) {
-    const min = Math.min(
-      Math.ceil(limit / 2),
-      Math.max(3, text.length - limit),
+    // Keep enough room on subsequent lines without splitting words
+    // merely to fill the first line.
+    const remaining = Math.ceil(text.length / limit) - 1;
+    const min = Math.max(
+      Math.floor(limit / 2),
+      text.length - remaining * limit,
     );
     let boundary = 0;
     let particle = 0;
     for (const { index, segment } of words?.segment(text) ?? []) {
       const end = index + segment.length;
-      if (end > limit) break;
-      if (end < min || /^[をでにがのはへと、。]/.test(text[end])) continue;
+      if (end > limit) {
+        if (!index && /^[a-zA-Z]+$/.test(segment) && end <= limit * 1.6)
+          boundary = end;
+        break;
+      }
+      if (end < min || /^[をでにがのはへと、。・）]/.test(text[end])) continue;
       boundary = end;
       if (/[をでにがのはへと]$|して$/.test(text.slice(0, end))) particle = end;
     }
@@ -151,7 +160,7 @@ export function diagram(
       { width: label.length * 14 + 16, height: 26, labelpos: "c" },
       String(i),
     );
-    return { label, hot: !!number };
+    return { label, number, hot: !!number };
   });
   // Keep three-state previews in the same triangle as the original.
   // Keep loops on the initial state above it and reserve separate return lanes.
@@ -177,7 +186,97 @@ export function diagram(
     !routes.includes(4) &&
     !routes.includes(8) &&
     m.states.every((s) => s.label.length <= 6);
-  if (compact) {
+  const small = diagramViewport.matches;
+  const layout = ids.length >= 4 ? grid(m, small) : undefined;
+  const keyRows: string[] = [],
+    backdrops: string[] = [];
+  const keyNumbers = new Map<string, number>();
+  const branches = new Map<
+    number,
+    { lines: string[]; vertical: boolean; badge?: number }
+  >();
+  if (layout) {
+    layout.cards.forEach((pos, i) =>
+      Object.assign(g.node(key(m.states[i].id)), pos, {
+        width: layout.w,
+        height: layout.h,
+      }),
+    );
+    layout.edges.forEach(({ x, y, points, indices, vertical, narrow }) => {
+      const first = m.transitions[indices[0]].label.split("（")[0];
+      const shared =
+        indices.length > 1 &&
+        first &&
+        indices.every((i) => m.transitions[i].label.startsWith(first + "（"));
+      const rows = indices.map((i, j) => {
+        const raw = m.transitions[i].label;
+        const suffix = shared
+          ? "・" + raw.slice(first.length + 1).replace(/）$/, "")
+          : raw;
+        const step = labels[i].number;
+        const limit = vertical ? 20 : narrow ? 6 : 10;
+        const lines = wrapLabel(
+          clip((step ? step + " " : "") + suffix, limit * 3),
+          limit,
+        );
+        if (shared && j === 0) lines.unshift(clip(first, limit));
+        return lines;
+      });
+      const lineCount = rows.flat().length;
+      let top = y - lineCount * 9;
+      if (!small && !vertical) {
+        const w = Math.max(...rows.flat().map((line) => line.length)) * 14 + 8;
+        backdrops.push(
+          `<rect x="${x - w / 2}" y="${top - 2}" width="${w}" height="${lineCount * 18 + 4}" rx="6" fill="#fafcfe" pointer-events="none"/>`,
+        );
+      }
+      let badge: number | undefined;
+      if (small) {
+        const items = indices
+          .map((i) => {
+            const color =
+              i >= edgeCount
+                ? "#627389"
+                : blueEdges.has(i)
+                  ? "#2563eb"
+                  : labels[i].hot
+                    ? "#b42d36"
+                    : "inherit";
+            return `<span ${pick("edge", i)} style="color:${color}">${esc(labels[i].number + " " + m.transitions[i].label)}</span>`;
+          })
+          .join("");
+        // Equal sets of actions can share a key, but never merge edit targets.
+        badge = keyNumbers.get(items);
+        if (!badge) {
+          badge = keyRows.length + 1;
+          keyNumbers.set(items, badge);
+          keyRows.push(`<li><b>${badge}</b><div>${items}</div></li>`);
+        }
+      }
+      indices.forEach((i, j) => {
+        const t = m.transitions[i];
+        const edge = g.edge(key(t.from), key(t.to), String(i));
+        // Give each branch its own arrow and editing target.
+        const delta = (j - (indices.length - 1) / 2) * (small ? 6 : 10);
+        const across = points[0].y === points[points.length - 1].y;
+        const lines = rows[j];
+        Object.assign(edge, {
+          x,
+          y: small ? y : top + lines.length * 9,
+          points: points.map((p) => ({
+            x: p.x + (across ? 0 : delta),
+            y: p.y + (across ? delta : 0),
+          })),
+        });
+        top += lines.length * 18;
+        branches.set(i, {
+          lines,
+          vertical,
+          badge: j === 0 ? badge : undefined,
+        });
+      });
+    });
+  } else if (compact) {
     const positions = [
       [255, 100],
       [90, 292],
@@ -244,9 +343,11 @@ export function diagram(
       });
     }
   } else dagre.layout(g);
-  const { width, height } = compact
-    ? { width: 510, height: routes.includes(7) ? 385 : 346 }
-    : g.graph();
+  const { width, height } =
+    layout ??
+    (compact
+      ? { width: 510, height: routes.includes(7) ? 385 : 346 }
+      : g.graph());
   const colors = {
     grey: "#8696aa",
     red: "#ca3c43",
@@ -269,18 +370,33 @@ export function diagram(
     paths.push(
       `<g ${group}>${edit ? `<polyline points="${d}" fill="none" stroke="transparent" stroke-width="20"/>` : ""}<polyline points="${d}" fill="none" stroke="${color}" stroke-width="${blue ? 3.4 : hot ? 2.6 : 1.6}" ${ghost ? 'stroke-dasharray="6 5"' : ""} stroke-linejoin="round" marker-end="url(#${marker})"/></g>`,
     );
+    const branch = branches.get(Number(e.name));
+    if (small && branch) {
+      if (branch.badge)
+        tags.push(
+          `<g class="route-id"><circle cx="${x}" cy="${y}" r="11" fill="#435974"/><text x="${x}" y="${y + 5}" fill="white" font-size="14" font-weight="700">${branch.badge}</text></g>`,
+        );
+      continue;
+    }
     const route = routes[Number(e.name)];
     const limit =
       route === 0 || route === 7 ? 24 : route === 5 || route === 9 ? 11 : 8;
-    const lines = compact ? wrapLabel(label, limit) : [label];
+    const lines =
+      branch?.lines ?? (compact ? wrapLabel(label, limit) : [label]);
     let hitArea = "";
-    if (edit && lines.length > 1) {
+    if (edit && lines.length > 1 && !branch?.vertical) {
       const w = Math.max(...lines.map((line) => line.length)) * 14 + 8;
       const h = lines.length * 18;
       hitArea = `<rect x="${x - w / 2}" y="${y - h / 2}" width="${w}" height="${h}" style="fill:transparent;stroke:none"/>`;
     }
+    if (branch?.vertical) {
+      tags.push(
+        `<g ${group} ${blue || ghost ? "data-difference" : ""}><text x="${x}" y="${y}" class="edge" style="writing-mode:vertical-rl" fill="${blue || hot ? color : "#526379"}">${esc(label)}</text></g>`,
+      );
+      continue;
+    }
     tags.push(
-      `<g ${group}>${hitArea}<text x="${x}" y="${y + 5}" fill="${ghost ? "#8998ab" : blue || hot ? color : "#526379"}" class="edge" font-weight="${hot ? 700 : 500}"><title>${esc(m.transitions[Number(e.name)].label)}</title>${lines.map((l, i) => `<tspan x="${x}" y="${y + 5 + (i - (lines.length - 1) / 2) * 18}">${esc(l)}</tspan>`).join("")}</text></g>`,
+      `<g ${group} ${blue || ghost ? "data-difference" : ""}>${hitArea}<text x="${x}" y="${y + 5}" fill="${ghost ? "#8998ab" : blue || hot ? color : "#526379"}" class="edge" font-weight="${hot ? 700 : 500}"><title>${esc(m.transitions[Number(e.name)].label)}</title>${lines.map((l, i) => `<tspan x="${x}" y="${y + 5 + (i - (lines.length - 1) / 2) * 18}">${esc(l)}</tspan>`).join("")}</text></g>`,
     );
   }
   const cards = m.states.map((s, i) => {
@@ -289,6 +405,25 @@ export function diagram(
     const ghost = i >= stateCount;
     const blue = blueStates.has(s.id);
     const violation = trace.at(-1)?.state === s.id;
+    const detail = !!(s.note || s.files?.length);
+    const description =
+      [
+        ghost ? "比較相手にのみ存在" : "",
+        s.id === m.initial ? "初期状態" : "",
+        active && !edit ? "現在の状態" : "",
+        s.terminal ? "終了状態" : "",
+      ]
+        .filter(Boolean)
+        .join("・") || "途中の状態";
+    const tip = `<strong>${esc(s.label)}</strong><small>${description}</small>${s.note ? `<p>${esc(s.note)}</p>` : ""}${(s.files ?? []).map((f) => `<code>${esc(f)}</code>`).join("")}`;
+    const h = layout?.h ?? 60;
+    const title = layout
+      ? s.label.replace(/（[^（）]*）$/, "") || s.label
+      : s.label;
+    const limit = layout ? (small ? 5 : 10) : 12;
+    const lines = layout
+      ? wrapLabel(clip(title, limit * (small ? 3 : 2)), limit)
+      : [clip(title, limit)];
     const status = [
       active
         ? `<tspan fill="#08786e">● ${edit ? "初期" : "現在地"}</tspan>`
@@ -301,17 +436,22 @@ export function diagram(
     ]
       .filter(Boolean)
       .join("　");
-    return `<g ${ghost ? 'opacity="0.58" pointer-events="none"' : pick("state", i)} transform="translate(${x} ${y})"><title>${esc(s.label)} (${esc(s.id)})</title>
-      <rect x="${-w / 2}" y="-30" width="${w}" height="60" rx="12" fill="${active ? "#edf8f6" : "#ffffff"}" stroke="${blue ? colors.blue : active ? "#08786e" : "#b7c7d5"}" stroke-width="${active ? 3.5 : blue ? 2.6 : 1.3}" ${ghost ? 'stroke-dasharray="6 5"' : ""}/>
-      <text y="${status ? -3 : 6}" font-size="16" font-weight="700" fill="#182f42">${esc(clip(s.label, 12))}</text>
-      ${status ? `<text y="17" font-size="12" fill="#526379" font-weight="600">${status}</text>` : ""}</g>`;
+    const font = layout && small ? 14 : 16;
+    const spacing = lines.length === 3 ? 16 : 20;
+    const baseline =
+      (status ? (layout ? -5 : -3) : 5) - ((lines.length - 1) * spacing) / 2;
+    return `<g tabindex="0" role="group" aria-label="${esc([s.label, description, s.note, ...(s.files ?? [])].filter(Boolean).join("、"))}" data-tip="${esc(tip)}" ${blue || ghost ? "data-difference" : ""} ${ghost ? 'opacity="0.65"' : pick("state", i)} transform="translate(${x} ${y})">
+      <rect x="${-w / 2}" y="${-h / 2}" width="${w}" height="${h}" rx="12" fill="${active ? "#edf8f6" : "#ffffff"}" stroke="${blue ? colors.blue : active ? "#08786e" : "#b7c7d5"}" stroke-width="${active ? 3.5 : blue ? 2.6 : 1.3}" ${ghost ? 'stroke-dasharray="6 5"' : ""}/>
+      ${detail ? `<circle cx="${w / 2 - 10}" cy="${-h / 2 + 10}" r="3" fill="${blue ? colors.blue : "#509f99"}"/>` : ""}
+      <text font-size="${font}" font-weight="700" fill="#182f42">${lines.map((l, j) => `<tspan x="0" y="${baseline + j * spacing}">${esc(l)}</tspan>`).join("")}</text>
+      ${status ? `<text y="${layout ? 28 : 17}" font-size="12" fill="#526379" font-weight="600" ${layout && small && status.includes("　") ? 'textLength="72" lengthAdjust="spacingAndGlyphs"' : ""}>${status}</text>` : ""}</g>`;
   });
-  return `<svg role="img" aria-label="状態と操作の流れ" viewBox="0 0 ${width} ${height}" style="max-width:${compact ? 620 : width!}px;min-width:${compact ? 0 : width! * 0.78}px" text-anchor="middle">
+  return `<svg role="group" ${layout ? 'class="grid-map"' : ""} aria-label="状態と操作の流れ" viewBox="0 0 ${width} ${height}" style="max-width:${compact ? 620 : width!}px;--diagram-width:${layout ? 0 : comparison ? width! : compact ? 0 : width! * 0.78}px" text-anchor="middle">
     <defs>${Object.entries(colors)
       .map(
         ([id, color]) =>
           `<marker id="${id}" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="${color}"/></marker>`,
       )
       .join("")}</defs>
-    ${[...paths, ...tags, ...cards].join("")}</svg>`;
+    ${[...paths, ...backdrops, ...tags, ...cards].join("")}</svg>${keyRows.length ? `<ol class="route-key">${keyRows.join("")}</ol>` : ""}`;
 }

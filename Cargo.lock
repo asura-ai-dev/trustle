@@ -805,6 +805,7 @@ dependencies = [
  "trustle-check",
  "trustle-core",
  "trustle-export",
+ "trustle-wasm",
  "trustle-worker",
 ]
 

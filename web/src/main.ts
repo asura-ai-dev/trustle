@@ -1,7 +1,7 @@
 import "./style.css";
-import { panel, preview, type Proposal } from "./options";
+import { comparisonSummary, panel, preview, type Proposal } from "./options";
 import { Editor } from "./editor";
-import { esc, diagram, type Model } from "./diagram";
+import { esc, diagram, diagramViewport, type Model } from "./diagram";
 import {
   connect,
   share,
@@ -13,7 +13,82 @@ import {
 const el = (id: string) => document.getElementById(id)!;
 const app = el("app");
 const editor = new Editor(display, message);
+// Both the editor and the simulator replace the SVG on every change.
+const stateNode = (target: EventTarget | null) =>
+  target instanceof Element ? target.closest<SVGGElement>("[data-tip]") : null;
+function hideTip() {
+  el("state-tip")?.remove();
+}
+function showTip(node: SVGGElement) {
+  const chart = el("chart");
+  hideTip();
+  const tip = document.createElement("div");
+  tip.id = "state-tip";
+  tip.setAttribute("role", "tooltip");
+  tip.innerHTML = node.dataset.tip!;
+  chart.append(tip);
+  const bounds = chart.getBoundingClientRect();
+  const box = node.getBoundingClientRect();
+  const left = Math.max(8, bounds.left + 8),
+    right = Math.min(innerWidth, bounds.right) - 8;
+  const top = Math.max(8, bounds.top + 8),
+    bottom = Math.min(innerHeight, bounds.bottom) - 8;
+  tip.style.maxWidth = right - left + "px";
+  tip.style.maxHeight = bottom - top + "px";
+  const { width, height } = tip.getBoundingClientRect();
+  tip.style.left =
+    Math.max(
+      left,
+      Math.min(right - width, box.left + (box.width - width) / 2),
+    ) + "px";
+  const y =
+    box.bottom + 10 + height <= bottom
+      ? box.bottom + 10
+      : box.top - height - 10;
+  tip.style.top = Math.max(top, Math.min(bottom - height, y)) + "px";
+}
+app.addEventListener("pointerover", (e) => {
+  const node = stateNode(e.target);
+  if (
+    e.pointerType !== "touch" &&
+    node &&
+    !node.contains(e.relatedTarget as Node | null)
+  )
+    showTip(node);
+});
+app.addEventListener("pointerout", (e) => {
+  const node = stateNode(e.target);
+  if (
+    e.pointerType !== "touch" &&
+    node &&
+    !node.contains(e.relatedTarget as Node | null)
+  )
+    hideTip();
+});
+app.addEventListener("focusin", (e) => {
+  const node = stateNode(e.target);
+  if (node) showTip(node);
+});
+app.addEventListener("focusout", hideTip);
+document.addEventListener("pointerdown", (e) => {
+  const node = stateNode(e.target);
+  if (node) showTip(node);
+  else hideTip();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") hideTip();
+  const node = stateNode(e.target);
+  if (node && (e.key === "Enter" || e.key === " ")) {
+    e.preventDefault();
+    showTip(node);
+    if (editor.active)
+      node.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  }
+});
+window.addEventListener("scroll", hideTip, true);
+window.addEventListener("resize", hideTip);
 let revision = 0;
+let fitComparison = false;
 let timer: number | undefined;
 let notice: number | undefined;
 function message(text: string) {
@@ -87,7 +162,7 @@ function rules(
     <button id="feedback">AI への修正依頼をコピー</button></section>`;
 }
 
-async function display(base: Report, proposal?: Proposal) {
+async function display(base: Report, proposal?: Proposal, other?: Proposal) {
   const r = proposal ? preview(proposal) : base;
   const options = editor.options;
   const rev = ++revision;
@@ -159,14 +234,16 @@ async function display(base: Report, proposal?: Proposal) {
     ${options?.options.length ? panel(base, options, proposal) : ""}
     <div class="layout">
     <section class="map">${editor.toolbar()}<div id="chart"></div>
-    <div class="legend"><span>${editor.active ? "青は選択中" : "太枠は現在地"}</span>${trace.length ? '<span class="red">赤は抜け道の順番</span>' : ""}${proposal ? '<span class="blue">青はこの案で変わる部分</span><span class="dashed">点線は消える部分</span>' : ""}</div>${editor.exports()}</section>
+    <div class="legend"><span>${editor.active ? "青は選択中" : "太枠は現在地"}</span>${trace.length ? '<span class="red">赤は抜け道の順番</span>' : ""}${proposal ? '<span class="blue">青はこの案で追加・変更</span><span class="dashed">破線は相手にだけある部分</span><button id="zoom" hidden></button>' : ""}</div>${editor.exports()}</section>
     <section id="controls" aria-live="polite"></section></div>
     ${rules(m, ex.data.lines, failed, partial, title)}
     <details><summary>AI 用の元テキスト</summary><pre>${esc(source)}</pre></details>`;
   if (options) {
     app.querySelectorAll<HTMLButtonElement>("[data-preview]").forEach((btn) => {
-      btn.onclick = () =>
-        editor.compare(base, options.options[Number(btn.dataset.preview)]);
+      btn.onclick = () => {
+        const next = options.options[Number(btn.dataset.preview)];
+        editor.compare(base, next, next && (next === other ? proposal : other));
+      };
     });
     if (proposal) el("adopt").onclick = () => editor.adopt(base, proposal);
   }
@@ -176,16 +253,72 @@ async function display(base: Report, proposal?: Proposal) {
   let generation = 0;
   const play = el("play");
   const controls = el("controls");
+  const chart = el("chart");
+  const zoom = el("zoom");
+  if (zoom) {
+    const updateZoom = () => {
+      chart.classList.toggle("fit", fitComparison);
+      zoom.textContent = fitComparison ? "通常サイズ" : "全体を見る";
+    };
+    updateZoom();
+    zoom.onclick = () => {
+      fitComparison = !fitComparison;
+      updateZoom();
+      if (!fitComparison) {
+        const change = chart.querySelector("[data-difference]");
+        if (change) {
+          const rect = change.getBoundingClientRect();
+          const area = chart.getBoundingClientRect();
+          chart.scrollBy(
+            rect.x - area.x + (rect.width - area.width) / 2,
+            rect.y - area.y + (rect.height - area.height) / 2,
+          );
+        }
+      }
+    };
+  }
+  function drawChart() {
+    chart.innerHTML = diagram(
+      m,
+      trace,
+      history.at(-1)!.state,
+      undefined,
+      proposal && {
+        base: other ? other.check.ir : base.data.ir,
+        diff: (other && proposal.vs_options?.[other.id]) ?? proposal.diff,
+      },
+    );
+    if (zoom)
+      zoom.hidden =
+        !!chart.querySelector(".grid-map") ||
+        chart.querySelector("svg")!.viewBox.baseVal.width <= chart.clientWidth;
+  }
+  if (options && proposal?.vs_options) {
+    const buttons = app.querySelectorAll<HTMLButtonElement>("[data-compare]");
+    const updateComparison = () => {
+      el("diff-summary").innerHTML = comparisonSummary(proposal, other);
+      buttons.forEach((btn) => {
+        const selected = options.options[Number(btn.dataset.compare)] === other;
+        btn.setAttribute("aria-pressed", String(selected));
+        if (btn.closest(".comparison"))
+          btn.textContent = selected ? "図で比較中" : "図でもこの案と比べる";
+      });
+    };
+    buttons.forEach((btn) => {
+      btn.onclick = () => {
+        other = options.options[Number(btn.dataset.compare)];
+        updateComparison();
+        drawChart();
+        if (btn.closest(".comparison"))
+          el("diff-summary").scrollIntoView({ block: "start" });
+      };
+    });
+    updateComparison();
+  }
   function draw() {
     const now = history.at(-1)!;
     const disabled = playing ? "disabled" : "";
-    el("chart").innerHTML = diagram(
-      m,
-      trace,
-      now.state,
-      undefined,
-      proposal && { base: base.data.ir, diff: proposal.diff },
-    );
+    drawChart();
     if (play)
       play.textContent = playing
         ? `■　再生中 ${now.step} / ${trace.length - 1}`
@@ -258,7 +391,10 @@ async function display(base: Report, proposal?: Proposal) {
       lines.push("", source);
     return copy(lines.join("\n"));
   };
-  if (!editor.active) draw();
+  if (!editor.active) {
+    draw();
+    diagramViewport.onchange = drawChart;
+  }
   editor.mount(trace, !!proposal);
 }
 connect((r) =>

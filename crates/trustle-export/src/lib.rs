@@ -376,3 +376,18 @@ fn typed_boolean_contracts_and_full_post_state() {
         assert!(rt.contains(token), "{rt}");
     }
 }
+
+#[test]
+fn display_details_leave_formal_files_identical() {
+    let plain = include_str!("../../../examples/login-lock.trustle");
+    let annotated = plain.replace(
+        "\"未ログイン\"",
+        r#""未ログイン" note "開始" files ["login.rs"]"#,
+    );
+    let a = parse(plain).unwrap();
+    let b = parse(&annotated).unwrap();
+    assert_ne!(a.states, b.states);
+    for target in ["rattle", "lean"] {
+        assert_eq!(export(&a, target).unwrap(), export(&b, target).unwrap());
+    }
+}

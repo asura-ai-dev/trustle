@@ -472,9 +472,16 @@ fn format_rechecks_generated_source() {
         .unwrap();
     let addr = url.strip_prefix("http://").unwrap();
     let format = |q| decode(&request(addr, "POST", "/api/format", q));
-    let ir = json!(trustle_core::parse(BUGGY).unwrap());
+    let mut ir = json!(trustle_core::parse(BUGGY).unwrap());
+    ir["states"][0]["note"] = json!("初回");
+    ir["states"][0]["files"] = json!(["src/main.rs"]);
     let mut formatted = format(json!({"ir":ir}));
     assert_eq!(formatted["diagnostics"][0]["code"], "E101");
+    assert_eq!(formatted["data"]["ir"]["states"][0]["note"], "初回");
+    assert_eq!(
+        formatted["data"]["ir"]["states"][0]["files"],
+        json!(["src/main.rs"])
+    );
     let source = formatted["data"]
         .as_object_mut()
         .unwrap()
@@ -545,6 +552,16 @@ fn register_select_and_clear_are_shared_by_http_sse_and_mcp() {
     let initial = events.next().unwrap();
     assert_eq!(initial["data"]["options"]["auto"], true);
     let registered = post("/api/options", proposals());
+    let snapshot = decode(&request(&addr, "GET", "/api/options", Value::Null));
+    let mut query = proposals();
+    query["action"] = json!("options");
+    assert_eq!(snapshot, trustle_wasm::run(&query.to_string()));
+    let options = &snapshot["data"]["options_set"]["options"];
+    assert_eq!(options[0]["vs_options"]["b"], options[0]["diff"]);
+    assert_eq!(
+        options[1]["vs_options"]["a"]["added_transitions"][0]["event"],
+        "reset_password"
+    );
     assert_eq!(
         registered["data"]["options_set"],
         events.next().unwrap()["data"]["options"]

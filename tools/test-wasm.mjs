@@ -76,8 +76,26 @@ try {
   const [line] = await once(server.stdout, "data");
   const url = line.toString().trim();
   const base_source = readFileSync("examples/login-lock-buggy.trustle", "utf8");
+  const enriched = base_source.replace(
+    '"未ログイン"',
+    '"未ログイン" note "開始" files ["src/main.rs"]',
+  );
+  const query = { action: "format", ir: run({ source: enriched }).data.ir };
+  const nativeFormat = await fetch(url + "/api/format", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(query),
+  });
+  const result = run(query);
+  assert.deepEqual(result, await nativeFormat.json());
+  assert.equal(result.data.ir.states[0].note, "開始");
+  assert.deepEqual(result.data.ir.states[0].files, ["src/main.rs"]);
   const options = run({ action: "suggest", source: base_source }).data.options;
   assert.equal(options.length, 2);
+  options[0].source = options[0].source.replace(
+    '"未ログイン"',
+    '"未ログイン" note "開始" files ["src/main.rs"]',
+  );
   for (const extra of [
     {},
     {
@@ -110,9 +128,43 @@ try {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(query),
     });
-    assert.deepEqual(run(query), await native.json());
+    const wasm = run(query);
+    assert.deepEqual(wasm, await native.json());
+    const posted = await fetch(url + "/api/options", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(query),
+    });
+    const registration = await posted.json();
+    const snapshot = run({ ...query, action: "options" });
+    if (!wasm.ok) {
+      assert.deepEqual(snapshot, registration);
+      continue;
+    }
+    assert.deepEqual(registration.data.options_set, wasm.data);
+    assert.deepEqual(
+      snapshot,
+      await (await fetch(url + "/api/options")).json(),
+    );
+    const [first, second] = wasm.data.options;
+    assert.deepEqual(Object.keys(first.vs_options), [second.id]);
+    assert.deepEqual(Object.keys(second.vs_options), [first.id]);
+    if (extra.options) {
+      assert.deepEqual(second.vs_options[first.id].added_vars, ["flag"]);
+      assert.deepEqual(first.vs_options[second.id].removed_vars, ["flag"]);
+    } else {
+      assert.deepEqual(first.diff.changed_states, ["logged_out"]);
+      assert.deepEqual(second.vs_options[first.id].changed_states, [
+        "logged_out",
+      ]);
+      assert.deepEqual(first.check.ir.states[0].files, ["src/main.rs"]);
+      assert.equal(
+        second.vs_options[first.id].added_transitions[0].event,
+        "reset_password",
+      );
+    }
   }
-  console.log("evaluate_options HTTP / WASM OK");
+  console.log("evaluate_options and /api/options HTTP / WASM OK");
 } finally {
   const done = once(server, "exit");
   server.kill();
