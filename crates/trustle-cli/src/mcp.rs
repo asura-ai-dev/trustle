@@ -2,7 +2,18 @@ use crate::{server::App, service::*};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 
-const TOOLS: [(&str, &str, &str); 10] = [
+const TOOLS: [(&str, &str, &str); 13] = [
+    (
+        "living_status",
+        "living_status",
+        "設計の版と作業中の変更、証明を確認する",
+    ),
+    (
+        "living_build",
+        "living_build",
+        "検査を通った版を育つ正本に反映する",
+    ),
+    ("living_url", "living_url", "正本の URL を取得する"),
     ("get_spec", "spec", "設計の書き方と中間表現のスキーマを読む"),
     (
         "get_example",
@@ -42,11 +53,13 @@ const PROMPT: &str = "design_from_plain_japanese";
 fn tools(default: bool) -> Value {
     Value::Array(TOOLS.map(|(name,action,description)|{
     let mut props=json!({});let mut required=vec![];
-    if !matches!(action,"spec"|"examples"|"present"|"selection"){
+    if !action.starts_with("living_") && !matches!(action,"spec"|"examples"|"present"|"selection"){
         props["source"]=json!({"type":"string","description":"設計テキスト"});
         if !default{required.push("source")}
     }
     match action{
+        "living_build"=>{props["paths"]=json!({"type":"array","items":{"type":"string"}});props["note"]=json!({"type":"string"})}
+        "living_url"=>props["slug"]=json!({"type":"string"}),
         "present"=>{
             required.extend(["question","options"]);
             props["base_source"]=json!({"type":"string","description":"比較元の設計。ファイル指定時は現在の内容と一致させる"});
@@ -81,13 +94,21 @@ fn resources() -> Vec<Value> {
             json!({"uri":format!("trustle://examples/{name}"),"name":name,"mimeType":"text/plain"}),
         )
     }
+    list.push(
+        json!({"uri":"trustle://living/ledger","name":"ledger","mimeType":"application/json"}),
+    );
     list
 }
 pub enum Source<'a> {
     Snapshot(&'a str),
     File(&'a std::path::Path),
 }
-pub fn rpc(bytes: &[u8], source: Option<Source<'_>>, app: &App) -> Option<Value> {
+pub fn rpc(
+    bytes: &[u8],
+    source: Option<Source<'_>>,
+    app: &App,
+    can_write_living: bool,
+) -> Option<Value> {
     let base = &app.base;
     let fail = |id: &Value, code: i32, msg: &str| {
         Some(
@@ -128,6 +149,12 @@ pub fn rpc(bytes: &[u8], source: Option<Source<'_>>, app: &App) -> Option<Value>
             let empty = json!({});
             let args = p.get("arguments").unwrap_or(&empty);
             let r = match source {
+                _ if *action == "living_build" && !can_write_living => {
+                    config("読み取り専用の HTTP MCP では living_build を実行できません")
+                }
+                _ if action.starts_with("living_") => {
+                    crate::living::mcp(action, args, app.living_path().as_deref())
+                }
                 _ if *action == "present" => app.present(args),
                 _ if *action == "selection" => app.selection(),
                 Some(Source::File(path))
@@ -141,6 +168,9 @@ pub fn rpc(bytes: &[u8], source: Option<Source<'_>>, app: &App) -> Option<Value>
                 Some(Source::Snapshot(src)) => api(action, args, Some(src), base),
                 _ => api(action, args, None, base),
             };
+            if can_write_living && *action == "prove" && r["data"]["target"] == "rattle" {
+                crate::living::sync(app.living_path().as_deref(), Some(&r))
+            }
             let text = if *action == "spec" {
                 r["data"]["text"].as_str().unwrap().to_string()
             } else {
@@ -150,6 +180,10 @@ pub fn rpc(bytes: &[u8], source: Option<Source<'_>>, app: &App) -> Option<Value>
         }
         "resources/list" => json!({"resources":resources()}),
         "resources/templates/list" => json!({"resourceTemplates":[]}),
+        "resources/read" if p["uri"] == "trustle://living/ledger" => {
+            let r = crate::living::mcp("living_status", &json!({}), app.living_path().as_deref());
+            json!({"contents":[{"uri":p["uri"],"mimeType":"application/json","text":r["data"]["ledger"].to_string()}]})
+        }
         "resources/read" => {
             let Some(i) = resources().iter().position(|r| r["uri"] == p["uri"]) else {
                 return fail(id, -32002, "Resource not found");
@@ -168,7 +202,7 @@ pub fn rpc(bytes: &[u8], source: Option<Source<'_>>, app: &App) -> Option<Value>
             let Some(request) = p["arguments"]["request"].as_str() else {
                 return fail(id, -32602, "request is required");
             };
-            json!({"messages":[{"role":"user","content":{"type":"text","text":format!("get_spec を読み、次の要望を設計にして check_design で抜け道を修正してください。業務判断は人に確認し、explain_design と preview_url で確認済み・未確認の範囲も伝えてください。要望は「{request}」です。")}}]})
+            json!({"messages":[{"role":"user","content":{"type":"text","text":format!("get_spec を読み、次の要望を設計にして check_design で抜け道を修正してください。業務判断は人に確認し、explain_design と preview_url で確認済み・未確認の範囲も伝えてください。要望は「{request}」です。確定したら living_status で遅れを確認し、living_url を人に渡してください。")}}]})
         }
         "prompts/get" => return fail(id, -32602, "Unknown prompt"),
         _ => return fail(id, -32601, "Method not found"),
@@ -180,7 +214,7 @@ pub fn stdio(file: Option<std::path::PathBuf>, app: App) -> io::Result<()> {
     let mut out = io::stdout().lock();
     let mut buf = Vec::new();
     while input.read_until(b'\n', &mut buf)? != 0 {
-        if let Some(v) = rpc(&buf, file.as_deref().map(Source::File), &app) {
+        if let Some(v) = rpc(&buf, file.as_deref().map(Source::File), &app, true) {
             writeln!(out, "{v}")?;
             out.flush()?;
         }

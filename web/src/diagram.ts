@@ -187,7 +187,7 @@ export function diagram(
     !routes.includes(8) &&
     m.states.every((s) => s.label.length <= 6);
   const small = diagramViewport.matches;
-  const layout = ids.length >= 4 ? grid(m, small) : undefined;
+  const layout = ids.length >= 4 ? grid(m, small, edgeCount) : undefined;
   const keyRows: string[] = [],
     backdrops: string[] = [];
   const keyNumbers = new Map<string, number>();
@@ -203,9 +203,13 @@ export function diagram(
       }),
     );
     layout.edges.forEach(({ x, y, points, indices, vertical, narrow }) => {
+      // Ghosts are appended after the current transitions. Keep a gutter
+      // between the two groups, even for wrapped and vertical labels.
+      const split = indices.findIndex((i) => i >= edgeCount);
+      const gap = split > 0 ? 14 : 0;
       const first = m.transitions[indices[0]].label.split("（")[0];
       const shared =
-        indices.length > 1 &&
+        !gap && indices.length > 1 &&
         first &&
         indices.every((i) => m.transitions[i].label.startsWith(first + "（"));
       const rows = indices.map((i, j) => {
@@ -223,11 +227,11 @@ export function diagram(
         return lines;
       });
       const lineCount = rows.flat().length;
-      let top = y - lineCount * 9;
+      let top = y - (lineCount * 18 + gap) / 2;
       if (!small && !vertical) {
         const w = Math.max(...rows.flat().map((line) => line.length)) * 14 + 8;
         backdrops.push(
-          `<rect x="${x - w / 2}" y="${top - 2}" width="${w}" height="${lineCount * 18 + 4}" rx="6" fill="#fafcfe" pointer-events="none"/>`,
+          `<rect x="${x - w / 2}" y="${top - 2}" width="${w}" height="${lineCount * 18 + gap + 4}" rx="6" fill="#fafcfe" pointer-events="none"/>`,
         );
       }
       let badge: number | undefined;
@@ -242,7 +246,8 @@ export function diagram(
                   : labels[i].hot
                     ? "#b42d36"
                     : "inherit";
-            return `<span ${pick("edge", i)} style="color:${color}">${esc(labels[i].number + " " + m.transitions[i].label)}</span>`;
+            const separator = gap && i === indices[split] ? ";margin-top:6px;border-top:1px dashed currentColor;padding-top:6px" : "";
+            return `<span ${pick("edge", i)} style="color:${color}${separator}">${esc(labels[i].number + " " + m.transitions[i].label)}</span>`;
           })
           .join("");
         // Equal sets of actions can share a key, but never merge edit targets.
@@ -257,12 +262,14 @@ export function diagram(
         const t = m.transitions[i];
         const edge = g.edge(key(t.from), key(t.to), String(i));
         // Give each branch its own arrow and editing target.
-        const delta = (j - (indices.length - 1) / 2) * (small ? 6 : 10);
+        if (j === split) top += gap;
+        const delta = (j - (indices.length - 1) / 2) * (small ? 6 : 10)
+          + (j < split ? -1 : 1) * (small ? gap / 4 : gap / 2);
         const across = points[0].y === points[points.length - 1].y;
         const lines = rows[j];
         Object.assign(edge, {
-          x,
-          y: small ? y : top + lines.length * 9,
+          x: vertical && !small ? x + delta : x,
+          y: small || vertical ? y : top + lines.length * 9,
           points: points.map((p) => ({
             x: p.x + (across ? 0 : delta),
             y: p.y + (across ? delta : 0),
@@ -391,7 +398,7 @@ export function diagram(
     }
     if (branch?.vertical) {
       tags.push(
-        `<g ${group} ${blue || ghost ? "data-difference" : ""}><text x="${x}" y="${y}" class="edge" style="writing-mode:vertical-rl" fill="${blue || hot ? color : "#526379"}">${esc(label)}</text></g>`,
+        `<g ${group} ${blue || ghost ? "data-difference" : ""}><text x="${x}" y="${y}" class="edge" style="writing-mode:vertical-rl" fill="${ghost ? "#8998ab" : blue || hot ? color : "#526379"}">${esc(label)}</text></g>`,
       );
       continue;
     }

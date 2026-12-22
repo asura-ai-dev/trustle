@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && vite build --config vite.living.ts",
     "build:static": "cargo build --release -p trustle-wasm --target wasm32-unknown-unknown && tsc --noEmit && vite build --mode static --outDir dist-static && cp ../target/wasm32-unknown-unknown/release/trustle_wasm.wasm dist-static/"
   },
   "devDependencies": {

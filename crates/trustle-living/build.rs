@@ -19,6 +19,8 @@ fn main() {
         "package.json",
         "package-lock.json",
         "vite.config.ts",
+        "vite.living.ts",
+        "living.html",
         "../examples/login-lock-buggy.trustle",
     ] {
         println!("cargo:rerun-if-changed=../../web/{file}");

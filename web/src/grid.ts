@@ -66,7 +66,7 @@ function arrange(count: number, links: number[][], initial: number) {
   return best;
 }
 
-export function grid(m: Model, small: boolean) {
+export function grid(m: Model, small: boolean, edgeCount: number) {
   const indices = new Map(m.states.map((s, i) => [s.id, i]));
   const bundles = new Map<string, number[]>();
   m.transitions.forEach(({ from, to }, i) => {
@@ -83,7 +83,8 @@ export function grid(m: Model, small: boolean) {
   const width = small ? 390 : 1000,
     w = small ? 84 : 178,
     h = small ? 74 : 78;
-  const margin = small ? 22 : 46,
+  const mixed = groups.some((group) => group[0] < edgeCount && group.at(-1)! >= edgeCount);
+  const margin = small ? 22 : mixed ? 56 : 46,
     step = small ? 160 : 205;
   const top = links.some(([a, b]) => a === b && row(slots[a]) === 0) ? 104 : 56;
   const last = top + (Math.ceil(slots.length / 3) - 1) * step;

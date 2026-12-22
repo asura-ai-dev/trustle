@@ -27,6 +27,7 @@ use trustle_check::{response, LOGIN, SOURCE_LIMIT};
 #[derive(Clone)]
 pub struct App {
     has_file: bool,
+    project_file: Option<PathBuf>,
     can_save: bool,
     session: Arc<Mutex<Session>>,
     pub base: String,
@@ -164,6 +165,9 @@ impl App {
         reply
     }
 
+    pub fn living_path(&self) -> Option<PathBuf> {
+        self.project_file.clone()
+    }
     fn commit(&self, q: &Value, select: bool) -> Value {
         let Some(base) = q["base_source"].as_str() else {
             return config("base_source が必要です");
@@ -208,6 +212,7 @@ impl App {
             if let Err(e) = Session::write(path, source, base) {
                 return config(&format!("保存できませんでした。{e}"));
             }
+            crate::living::sync(Some(path), None);
         }
         session.last = Ok(source.to_owned());
         report["data"]["saved"] = json!(self.can_save);
@@ -307,6 +312,7 @@ async fn rpc(State(app): State<App>, body: Bytes) -> Response {
                 .filter(|_| app.has_file)
                 .map(mcp::Source::Snapshot),
             &app,
+            app.can_save,
         )
     })
     .await
@@ -349,7 +355,8 @@ pub async fn start(
     host: &str,
     port: u16,
     source: Option<String>,
-    watch_file: Option<PathBuf>,
+    project_file: Option<PathBuf>,
+    watch: bool,
     initial_options: Option<Value>,
 ) -> Result<(App, tokio::task::JoinHandle<std::io::Result<()>>), Value> {
     let io_error = |e: std::io::Error| config(&e.to_string());
@@ -357,6 +364,7 @@ pub async fn start(
     let addr = listener.local_addr().map_err(io_error)?;
     let base = format!("http://{addr}");
     let has_file = source.is_some();
+    let watch_file = if watch { project_file.clone() } else { None };
     let can_save = watch_file.is_some() && !addr.ip().is_unspecified();
     let last = Ok(source.unwrap_or_else(|| LOGIN.to_string()));
     let (tx, latest) = watch::channel(Arc::new(snapshot(last.clone(), can_save)));
@@ -367,6 +375,7 @@ pub async fn start(
     }));
     let app = App {
         has_file,
+        project_file,
         can_save,
         session: session.clone(),
         base,

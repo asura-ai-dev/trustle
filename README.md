@@ -31,6 +31,14 @@ MCP は標準入出力と `serve` の `POST /mcp` に対応します。標準入
 
 手元のビルドをインストールする場合は `TRUSTLE_BINARY="$PWD/target/debug/trustle" sh tools/install.sh` を実行します。バイナリの既定の配置先は `~/.local/bin` です。同梱スキルの配置先は `skill install --help` で確認できます。
 
+## 育つ設計手帖
+
+`trustle living init` でリポジトリ内の設計を登録し、`trustle living build` で検査を通った版を `.trustle-living/index.html` にまとめます。コメントだけでは版は上がりません。抜け道や構文エラーは保留し、注意と探索打ち切りには印を付けます。`living note <slug> "理由"` で最新版に追記し、`living remove <slug>` で履歴を残して一覧から外せます。
+
+`trustle living serve` は [読み取り専用の手帖](http://127.0.0.1:3457/) を監視・配信します。Tailscale Serve 経由では `--allow-host <端末名>.<tailnet>.ts.net` を追加します。監視だけなら `living watch`、更新漏れの確認には `living status --check` を使います。単体 HTML は生成時点の記録です。最新の Rattle 証明は配信時と status で設計と照合します。MCP でも `living_status`、`living_build`、`living_url` が使えます。
+
+自動更新は `trustle hooks status` と `trustle hooks install --cli all --dry-run` で確認し、本人の了承後に `--dry-run` を外します。対象は `claude|codex|agy|grok|all`、Git の pre-commit だけなら `--git` です。Codex の承認は本人が行います。`trustle hooks uninstall` で解除できます。hook は証明や git add を実行しません。
+
 ## 案を図で見比べる
 
 「いまの設計」と各案を押すと、図・守る約束・操作のお試しが切り替わります。青は追加と変更、薄い破線は削除です。「この案を採用して反映」を押すまで設計は変わりません。監視中のファイルには採用時に保存します。共有リンクと WASM 単体版ではブラウザ内に反映し、「図を編集」からファイルを持ち帰れます。

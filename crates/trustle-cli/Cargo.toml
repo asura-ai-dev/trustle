@@ -8,6 +8,7 @@ name = "trustle"
 path = "src/main.rs"
 
 [dependencies]
+trustle-living = { path = "../trustle-living" }
 trustle-core = { path = "../trustle-core" }
 trustle-check = { path = "../trustle-check" }
 trustle-export = { path = "../trustle-export" }

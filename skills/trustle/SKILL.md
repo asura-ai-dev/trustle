@@ -13,6 +13,11 @@ description: "非エンジニアの要望を状態遷移と守る条件に落と
 2. 無ければ CLI（`trustle check --json` など）を使う。
 3. `trustle` コマンド自体が無ければ、インストール手順を 1 行で案内して止まる。
 
+## 育つ設計手帖
+
+- 初回は `trustle living status --json` で台帳を確認し、なければ `trustle living init`。`trustle hooks status --json` で未導入なら、本人の了承後に `trustle hooks install --cli <名前>`。
+- 終了前に `trustle living status --check` が 1 なら `trustle living build` で更新し、保留や要再証明を確認する。`trustle living serve` の URL を人に渡す。
+
 ## 基本手順
 
 1. **書き方を引く**：最初に `get_spec`（または `trustle spec`）を 1 回読み、最新の構文を確認する。

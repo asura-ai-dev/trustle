@@ -1,0 +1,15 @@
+[package]
+name = "trustle-living"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+trustle-core = { path = "../trustle-core" }
+trustle-check = { path = "../trustle-check" }
+serde.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+sha2 = "0.10"
+chrono = "0.4"
+ignore = "0.4"
+globset = "0.4"
+tempfile = "3"

@@ -337,4 +337,4 @@ pub fn evaluate(m: &SpecIr, action: &str, q: &Value) -> Value {
 }
 
 mod options;
-pub use options::{diff, evaluate_options, options_request, suggest};
+pub use options::{diff, evaluate_options, options_request, published_diff, suggest};

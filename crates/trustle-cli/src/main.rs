@@ -1,3 +1,5 @@
+mod hooks;
+mod living;
 mod mcp;
 mod server;
 mod service;
@@ -6,7 +8,7 @@ use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
 use service::{api, config};
 use std::{fs, path::PathBuf, process::ExitCode};
-use trustle_check::{response, selftest, DEPTH, LIMIT};
+use trustle_check::{response, DEPTH, LIMIT};
 
 #[derive(Parser)]
 #[command(
@@ -22,6 +24,14 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Cmd {
+    Living {
+        #[command(subcommand)]
+        action: living::Action,
+    },
+    Hooks {
+        #[command(subcommand)]
+        action: hooks::Action,
+    },
     Spec {
         #[arg(long,default_value="text",value_parser=["text","json"])]
         format: String,
@@ -163,6 +173,10 @@ fn finish(r: Value, json: bool) -> ExitCode {
 async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut json = cli.json;
     let r = match cli.command {
+        Cmd::Living { action } => living::command(action, json)
+            .await
+            .unwrap_or_else(|e| config(&e.to_string())),
+        Cmd::Hooks { action } => hooks::run(action),
         Cmd::Spec { format } => {
             json |= format == "json";
             api("spec", &json!({}), None, "")
@@ -213,13 +227,19 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             file,
             target,
             worker,
-        } => api(
-            "prove",
-            &json!({"target":target,"worker":worker}),
-            Some(&read(&file)?),
-            "",
-        ),
-        Cmd::Selftest { only } => selftest(only.as_deref()),
+        } => {
+            let r = api(
+                "prove",
+                &json!({"target":target,"worker":worker}),
+                Some(&read(&file)?),
+                "",
+            );
+            if target == "rattle" {
+                living::sync(Some(&file), Some(&r))
+            }
+            r
+        }
+        Cmd::Selftest { only } => living::selftest(only.as_deref()),
         Cmd::Doctor => trustle_worker::doctor(),
         Cmd::Skill { action } => match action {
             Skill::Print => response(json!({"text":skill::TEXT})),
@@ -240,13 +260,10 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 .transpose()?
                 .map(|s| serde_json::from_str(&s))
                 .transpose()?;
-            let (app, handle) =
-                match server::start(&host, port, src, if watch { file } else { None }, initial)
-                    .await
-                {
-                    Ok(server) => server,
-                    Err(report) => return Ok(finish(report, json)),
-                };
+            let (app, handle) = match server::start(&host, port, src, file, watch, initial).await {
+                Ok(server) => server,
+                Err(report) => return Ok(finish(report, json)),
+            };
             let base = app.base;
             if json {
                 println!("{}", response(json!({"url":base})))
@@ -258,7 +275,7 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Cmd::Mcp { file } => {
             let src = file.as_deref().map(read).transpose()?;
-            let (app, _handle) = server::start("127.0.0.1", 0, src, file.clone(), None)
+            let (app, _handle) = server::start("127.0.0.1", 0, src, file.clone(), true, None)
                 .await
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
             tokio::task::spawn_blocking(move || mcp::stdio(file, app)).await??;
@@ -267,8 +284,29 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     };
     Ok(finish(r, json))
 }
+fn main() -> ExitCode {
+    let args: Vec<_> = std::env::args_os()
+        .skip(1)
+        .filter(|s| s != "--json")
+        .collect();
+    if args.first().is_some_and(|s| s == "living") && args.get(1).is_some_and(|s| s == "hook") {
+        if let Ok(Cli {
+            command:
+                Cmd::Living {
+                    action: living::Action::Hook { cli },
+                },
+            ..
+        }) = Cli::try_parse()
+        {
+            std::panic::set_hook(Box::new(|_| {}));
+            let _ = std::panic::catch_unwind(|| living::hook(cli));
+        }
+        return ExitCode::SUCCESS;
+    }
+    execute()
+}
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn execute() -> ExitCode {
     let json = std::env::args_os().any(|a| a == "--json");
     let cli = match Cli::try_parse() {
         Ok(c) => c,

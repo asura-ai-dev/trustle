@@ -32,7 +32,10 @@ fn raw_request(addr: &str, method: &str, path: &str, host: &str, body: &str) -> 
     socket
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
-    write!(socket,"{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+    // A rejected Host can trigger an early 403. Send headers and body together
+    // so the peer doesn't close while a formatting fragment is still in flight.
+    let request = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len());
+    socket.write_all(request.as_bytes()).unwrap();
     let mut result = String::new();
     socket.read_to_string(&mut result).unwrap();
     result
@@ -75,7 +78,7 @@ fn same_report_across_processes() {
         "/mcp",
         json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
     ));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 10);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 13);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sample.trustle");
     for (src, exit) in [(BUGGY, 1), (LOGIN, 0), ("model bad", 1)] {
@@ -196,6 +199,34 @@ fn concrete_non_loopback_rejects_foreign_host_even_with_matching_origin() {
         assert!(raw_request(&addr, "POST", "/api/save", &host, &body).starts_with("HTTP/1.1 403"));
     }
     assert_eq!(std::fs::read_to_string(file).unwrap(), LOGIN);
+}
+
+#[test]
+fn unspecified_bind_disables_http_mcp_living_writes() {
+    use std::fs;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let file = root.join("a.trustle");
+    fs::write(&file, LOGIN).unwrap();
+    isolated_run(root, "living init", 0);
+    let base = root.join(".trustle-living");
+    let published =
+        || ["ledger.json", "a/state.json", "index.html"].map(|f| fs::read(base.join(f)).unwrap());
+    let before = published();
+    let (_server, bound) = watch_server("0.0.0.0", &file);
+    let addr = bound.replace("0.0.0.0", "127.0.0.1");
+    let call =
+        |name, args| decode(&request(&addr, "POST", "/mcp", tool(name, args)))["result"].clone();
+    let refused = call("living_build", json!({}));
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(refused["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("読み取り専用"));
+    let proof = call("prove_design", json!({"target":"rattle","worker":"fake"}));
+    assert_eq!(proof["structuredContent"]["data"]["target"], "rattle");
+    assert_eq!(call("living_status", json!({}))["isError"], false);
+    assert!(published() == before);
 }
 
 #[test]
@@ -546,6 +577,7 @@ fn register_select_and_clear_are_shared_by_http_sse_and_mcp() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("model.trustle");
     std::fs::write(&path, BUGGY).unwrap();
+    isolated_run(dir.path(), "living init", 0);
     let (_server, addr) = watch_server("127.0.0.1", &path);
     let post = |url: &str, q| decode(&request(&addr, "POST", url, q));
     let mut events = live_events(&addr);
@@ -602,6 +634,10 @@ fn register_select_and_clear_are_shared_by_http_sse_and_mcp() {
     }
     assert_eq!(std::fs::read_to_string(&path).unwrap(), BUGGY);
     let saved = post(select, valid.clone());
+    assert_eq!(
+        isolated_run(dir.path(), "living status --check", 0)["data"]["designs"][0]["version"],
+        1
+    );
     assert_eq!(saved["data"]["saved"], true);
     assert_eq!(events.next().unwrap(), saved);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), LOGIN);
@@ -703,4 +739,323 @@ fn startup_options_are_evaluated_before_serving() {
         serde_json::from_slice::<Value>(&bad.stdout).unwrap()["diagnostics"][0]["code"],
         "E001"
     );
+}
+
+fn isolated(dir: &std::path::Path) -> Command {
+    let mut cmd = cli();
+    cmd.current_dir(dir)
+        .env("HOME", dir)
+        .env_remove("GROK_WORKSPACE_ROOT")
+        .env_remove("CLAUDE_PROJECT_DIR")
+        .env_remove("TRUSTLE_LIVING_HOOK");
+    cmd
+}
+fn isolated_run(dir: &std::path::Path, args: &str, code: i32) -> Value {
+    let out = isolated(dir)
+        .args(args.split_whitespace())
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(code),
+        "{args}: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(out.stderr.is_empty());
+    decode(std::str::from_utf8(&out.stdout).unwrap())
+}
+#[test]
+fn living_versions_diagnostics_and_retirement() {
+    use std::fs;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let path = root.join("a.trustle");
+    let page = root.join(".trustle-living/index.html");
+    let call = |cmd: &str, code| isolated_run(root, cmd, code)["data"]["designs"][0].clone();
+    fs::write(root.join(".gitignore"), "ignored.trustle\n").unwrap();
+    fs::write(root.join("ignored.trustle"), BUGGY).unwrap();
+    fs::write(&path, LOGIN).unwrap();
+    assert_eq!(call("living init", 0)["version"], 1);
+    let modified = fs::metadata(&page).unwrap().modified().unwrap();
+    assert_eq!(
+        isolated_run(root, "living build", 0)["data"]["changed"],
+        false
+    );
+    assert_eq!(fs::metadata(&page).unwrap().modified().unwrap(), modified);
+    fs::write(&path, format!("// test\n{LOGIN}")).unwrap();
+    assert_eq!(call("living build", 0)["version"], 1);
+    assert_eq!(fs::metadata(&page).unwrap().modified().unwrap(), modified);
+    fs::write(&path, BUGGY).unwrap();
+    let r = isolated_run(root, "living build", 1);
+    assert_eq!(r["data"]["designs"][0]["working"], "draft_errors");
+    assert!(r["diagnostics"][0]["trace"].is_array());
+    fs::write(&path, "model broken").unwrap();
+    assert_eq!(call("living build", 1)["working"], "draft_syntax");
+    assert_eq!(call("living status --check", 1)["version"], 1);
+    let html = fs::read_to_string(&page).unwrap();
+    assert!(html.contains("作業中の変更あり") && !html.contains("model broken"));
+    let warning = LOGIN.replace("states {", "states { x \"</script><script>alert(1)\",");
+    fs::write(&path, warning).unwrap();
+    let d = call("living build", 0);
+    assert_eq!(d["version"], 2);
+    assert_eq!(d["check"], "warning");
+    let html = fs::read_to_string(&page).unwrap();
+    assert!(html.contains("注意あり") && !html.contains("<script>alert(1)"));
+    fs::rename(&path, root.join("b.trustle")).unwrap();
+    assert_eq!(call("living build", 0)["path"], "b.trustle");
+    assert_eq!(call("living note a reason", 0)["version"], 2);
+    assert!(fs::read_to_string(&page).unwrap().contains("reason"));
+    call("living remove a", 0);
+    fs::write(&path, LOGIN).unwrap();
+    assert_eq!(call("living build", 0)["id"], "D2");
+    assert!(root
+        .join(".trustle-living/a/versions/v0002.source")
+        .exists());
+}
+
+#[test]
+fn quiet_bounded_hook_and_concurrent_updates() {
+    use std::fs;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let path = root.join("a.trustle");
+    fs::write(&path, LOGIN).unwrap();
+    isolated_run(root, "living init", 0);
+    fs::write(&path, LOGIN.replace("未ログイン", "確認中")).unwrap();
+    let spawn = || {
+        isolated(root)
+            .args(["living", "hook", "--cli", "codex"])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    for mut child in [spawn(), spawn(), spawn()] {
+        child.stdin.take().unwrap().write_all(b"{").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success() && out.stderr.is_empty() && out.stdout.is_empty());
+    }
+    let page = root.join(".trustle-living/index.html");
+    let time = fs::metadata(&page).unwrap().modified().unwrap();
+    assert!(spawn().wait_with_output().unwrap().status.success());
+    assert_eq!(fs::metadata(&page).unwrap().modified().unwrap(), time);
+    assert_eq!(
+        isolated_run(root, "living status", 0)["data"]["designs"][0]["version"],
+        2
+    );
+    fs::write(&path,r#"model m "大" states { a "状態" } initial a var n: int(0..500000) = 0 "数" on add "加算" from a when n < 500000 -> a do n = n + 1 invariant ok "非負": n >= 0"#).unwrap();
+    for _ in 0..2 {
+        let mut child = spawn();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(br#"{"hook_event_name":"PostToolUse"}"#)
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success() && out.stderr.is_empty());
+        let msg = decode(std::str::from_utf8(&out.stdout).unwrap());
+        assert!(msg["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains("確認待ち"));
+    }
+    assert_eq!(
+        isolated_run(root, "living status", 0)["data"]["designs"][0]["working"],
+        "pending"
+    );
+    fs::write(root.join(".trustle-living/ledger.json"), "{").unwrap();
+    let out = spawn().wait_with_output().unwrap();
+    assert!(out.status.success() && out.stderr.is_empty());
+}
+
+#[test]
+fn hooks_install_is_surgical() {
+    use std::fs;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let call = |args: &str, code| isolated_run(root, args, code)["data"].clone();
+    let codex = root.join(".codex/hooks.json");
+    fs::create_dir(root.join(".codex")).unwrap();
+    let original = r#"{"unknown":1,"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"ak"}]}],"Stop":[]}}"#;
+    fs::write(&codex, "{").unwrap();
+    call("hooks install --cli all", 2);
+    assert!(!root.join(".claude").exists());
+    assert_eq!(fs::read_to_string(&codex).unwrap(), "{");
+    fs::write(&codex, original).unwrap();
+    assert_eq!(call("hooks install --dry-run", 0)["changed"], true);
+    assert!(!root.join(".claude").exists());
+    assert_eq!(call("hooks install --cli all", 0)["changed"], true);
+    assert_eq!(call("hooks install", 0)["changed"], false);
+    let status = call("hooks status", 0);
+    assert!(status["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|t| t["installed"] == true));
+    let doc = decode(&fs::read_to_string(&codex).unwrap());
+    assert_eq!(
+        doc["hooks"]["PostToolUse"][0],
+        decode(original)["hooks"]["PostToolUse"][0]
+    );
+    assert!(doc["hooks"]["PostToolUse"][1]["hooks"][0]["command"]
+        .as_str()
+        .unwrap()
+        .starts_with(": trustle-living-hook=1;"));
+    assert_eq!(doc["unknown"], 1);
+    assert_eq!(call("hooks uninstall", 0)["changed"], true);
+    assert_eq!(call("hooks uninstall", 0)["changed"], false);
+    assert_eq!(fs::read_to_string(codex).unwrap(), original);
+    assert!(!root.join(".codex/hooks.json.trustle-bak").exists());
+    assert!(!root.join(".grok/hooks/trustle-living.json").exists());
+    assert!(Command::new("git")
+        .current_dir(root)
+        .env("HOME", root)
+        .args(["init", "-q"])
+        .status()
+        .unwrap()
+        .success());
+    let hook = root.join(".git/hooks/pre-commit");
+    fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
+    assert_eq!(call("hooks install --git", 0)["changed"], true);
+    assert_eq!(call("hooks install --git", 0)["changed"], false);
+    assert_eq!(call("hooks uninstall --git", 0)["changed"], true);
+    assert_eq!(fs::read_to_string(hook).unwrap(), "#!/bin/sh\nexit 0\n");
+}
+
+#[test]
+fn read_only_living_and_mcp_transports() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    std::fs::write(root.join("a.trustle"), LOGIN).unwrap();
+    isolated_run(root, "living init", 0);
+    let start = |args: &str| {
+        let mut server = Server(
+            isolated(root)
+                .args(args.split_whitespace())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let base = BufReader::new(server.0.stdout.take().unwrap())
+            .lines()
+            .next()
+            .unwrap()
+            .unwrap();
+        (
+            server,
+            base.trim_start_matches("http://")
+                .trim_end_matches('/')
+                .to_owned(),
+        )
+    };
+    let (_site, addr) = start("living serve --port 0 --allow-host host.test.ts.net");
+    assert!(raw_request(&addr, "GET", "/", "host.test.ts.net:3457", "").starts_with("HTTP/1.1 200"));
+    assert!(raw_request(&addr, "GET", "/", "other.test.ts.net", "").starts_with("HTTP/1.1 403"));
+    assert!(raw_request(&addr, "POST", "/", &addr, "").starts_with("HTTP/1.1 405"));
+    assert_eq!(
+        decode(&request(&addr, "GET", "/api/living", Value::Null))["data"]["dashboard"]["designs"]
+            [0]["latestVersion"],
+        1
+    );
+    let (_editor, http) = start("serve --port 0 --watch a.trustle");
+    let mut stdio = Server(
+        isolated(root)
+            .args(["mcp", "--file", "a.trustle"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut output = BufReader::new(stdio.0.stdout.take().unwrap());
+    for name in [
+        "living_status",
+        "living_build",
+        "living_url",
+        "prove_design",
+    ] {
+        let args = if name == "prove_design" {
+            json!({"target":"rattle","worker":"fake"})
+        } else {
+            json!({})
+        };
+        let q = json!({"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":name,"arguments":args}});
+        writeln!(stdio.0.stdin.as_mut().unwrap(), "{q}").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        for res in [decode(&line), decode(&request(&http, "POST", "/mcp", q))] {
+            let r = &res["result"]["structuredContent"];
+            assert_eq!(r["ok"], true, "{res}");
+            if name != "prove_design" {
+                assert_eq!(r["data"]["url"], format!("http://{addr}/"))
+            }
+        }
+    }
+    assert_eq!(
+        isolated_run(root, "living status", 0)["data"]["designs"][0]["proof"],
+        "simulated"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn hooks_follow_symlinks_and_keep_unrelated_edits() {
+    use std::{
+        fs,
+        os::unix::fs::{symlink, PermissionsExt},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let target = root.join("settings.json");
+    let link = root.join(".claude/settings.json");
+    fs::create_dir(root.join(".claude")).unwrap();
+    fs::write(
+        &target,
+        r#"{"first":true,"hooks":{"Stop":[{"hooks":[{"command":"other"}]}]}}"#,
+    )
+    .unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+    symlink(&target, &link).unwrap();
+    isolated_run(root, "hooks install --cli claude", 0);
+    assert!(link.is_symlink());
+    assert_eq!(
+        fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    let mut doc = decode(&fs::read_to_string(&target).unwrap());
+    doc["new_key"] = json!("unchanged");
+    fs::write(&target, doc.to_string()).unwrap();
+    isolated_run(root, "hooks uninstall --cli claude", 0);
+    assert!(link.is_symlink());
+    let restored = decode(&fs::read_to_string(&target).unwrap());
+    assert_eq!(restored["new_key"], "unchanged");
+    assert_eq!(restored["hooks"]["Stop"][0]["hooks"][0]["command"], "other");
+    assert_eq!(restored["hooks"]["Stop"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        restored.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["first", "hooks", "new_key"]
+    );
+}
+
+#[test]
+fn living_save_and_cli_prove_sync_without_hooks() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("a.trustle");
+    std::fs::write(&path, LOGIN).unwrap();
+    isolated_run(root, "living init", 0);
+    let (_server, addr) = watch_server("127.0.0.1", &path);
+    let saved = decode(&request(
+        &addr,
+        "POST",
+        "/api/save",
+        json!({"base_source":LOGIN,"source":LOGIN.replace("未ログイン","開始")}),
+    ));
+    assert_eq!(saved["data"]["saved"], true);
+    let status = || isolated_run(root, "living status --check", 0)["data"]["designs"][0].clone();
+    assert_eq!(status()["version"], 2);
+    isolated_run(root, "prove a.trustle --target rattle --worker fake", 0);
+    assert_eq!(status()["proof"], "simulated");
 }

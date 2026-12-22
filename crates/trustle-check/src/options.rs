@@ -95,6 +95,16 @@ fn summarize<'a>(
     summary.push(format!("{kind}{names}を{action}します"));
 }
 
+/// Structural diff for two published versions, both checked without errors.
+pub fn published_diff(a: &SpecIr, b: &SpecIr, status: &Value) -> Value {
+    compare(
+        a,
+        b,
+        &json!({"errors":0}),
+        &json!({"errors":0,"status":status}),
+    )
+}
+
 fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
     let states = |m: &SpecIr, other: &SpecIr| {
         m.states
