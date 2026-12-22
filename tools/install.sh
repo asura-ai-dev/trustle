@@ -10,6 +10,11 @@ case "$(uname -m)" in
  x86_64|amd64) cpu=x86_64 ;;
  *) echo '未対応の CPU です' >&2; exit 2 ;;
 esac
+# HOME が空だと、スキルの配置先 ~/.agents がカレントディレクトリになってしまう。
+if [ -z "${HOME:-}" ]; then
+  echo 'HOME がありません。HOME を設定してからやり直してください' >&2
+  exit 2
+fi
 bin=${TRUSTLE_BIN_DIR:-"$HOME/.local/bin"}
 mkdir -p "$bin"
 tmp=$(mktemp -d)
@@ -21,7 +26,10 @@ else
   curl -fLsS "$base/trustle-$cpu-$os" -o "$tmp/trustle"
 fi
 install -m 755 "$tmp/trustle" "$bin/trustle"
-skill_exit=0
-"$bin/trustle" skill install || skill_exit=$?
+if "$bin/trustle" skill install; then :; else
+  skill_exit=$?
+  echo "スキルを配置できませんでした（終了コード ${skill_exit}）。上のエラーを直してから、\"$bin/trustle\" skill install をやり直してください。" >&2
+  exit "$skill_exit"
+fi
 printf 'claude mcp add trustle -- "%s/trustle" mcp\n' "$bin"
-exit "$skill_exit"
+echo '初期設定（hooks・育つ設計手帖・MCP・Rattle 接続）は、AI に「trustle-init」と話しかけてください。'

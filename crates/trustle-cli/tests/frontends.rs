@@ -488,6 +488,484 @@ fn skill_preserves_edits_and_continues() {
 }
 
 #[test]
+fn skills_install_as_folders_and_uninstall_cleanly() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, out)
+            } else {
+                out.push(path)
+            }
+        }
+    }
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+    let mut shipped = vec![];
+    walk(&source, &mut shipped);
+    let shipped: Vec<_> = shipped
+        .iter()
+        .map(|p| p.strip_prefix(&source).unwrap().to_owned())
+        .collect();
+    for file in [
+        "trustle/SKILL.md",
+        "trustle/references/design-and-spec.md",
+        "trustle/references/options-and-review.md",
+        "trustle/references/living-and-rattle.md",
+        "trustle/references/gotchas.md",
+        "trustle-init/SKILL.md",
+        "trustle-init/references/cli-hooks-guide.md",
+        "trustle-init/references/mcp-and-rattle-setup.md",
+    ] {
+        assert!(shipped.contains(&file.into()), "{file}");
+    }
+    assert_eq!(shipped.len(), 8);
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let work = dir.path().join("work");
+    for d in [home.join(".claude"), home.join(".codex"), work.clone()] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let run = |args: &[&str]| {
+        let out = cli()
+            .env("HOME", &home)
+            .current_dir(&work)
+            .args(["skill", "--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let roots = [
+        home.join(".claude/skills"),
+        home.join(".codex/skills"),
+        home.join(".agents/skills"),
+    ];
+    let project = work.join(".agents/skills");
+    let same = |root: &std::path::Path| {
+        for file in &shipped {
+            assert_eq!(
+                std::fs::read(root.join(file)).unwrap(),
+                std::fs::read(source.join(file)).unwrap(),
+                "{}",
+                file.display()
+            );
+        }
+        let mut placed = vec![];
+        walk(root, &mut placed);
+        placed.len()
+    };
+
+    let r = run(&["install"]);
+    assert_eq!(r["data"]["installed"], true);
+    assert_eq!(r["data"]["skipped"], json!([]));
+    assert_eq!(r["data"]["skills"], json!(["trustle", "trustle-init"]));
+    assert_eq!(r["data"]["paths"].as_array().unwrap().len(), 24);
+    for root in &roots {
+        assert_eq!(same(root), 8);
+    }
+    assert!(!project.exists());
+    let r = run(&["install", "--target", "project"]);
+    assert_eq!(r["data"]["paths"].as_array().unwrap().len(), 8);
+    assert_eq!(same(&project), 8);
+
+    // Every shipped file can also be read without installing anything.
+    for file in &shipped {
+        let mut parts = file.components();
+        let skill = parts.next().unwrap().as_os_str().to_str().unwrap();
+        let out = cli()
+            .args(["skill", "print", "--skill", skill, "--file"])
+            .arg(parts.as_path())
+            .output()
+            .unwrap();
+        assert_eq!(out.stdout, std::fs::read(source.join(file)).unwrap());
+    }
+    let missing = cli()
+        .args(["skill", "print", "--file", "references/none.md", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(2));
+
+    // Neighbours and files the person added survive. Edited files need --force.
+    let other = roots[0].join("other/SKILL.md");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(&other, "other").unwrap();
+    let mine = roots[1].join("trustle/references/mine.md");
+    std::fs::write(&mine, "mine").unwrap();
+    let edited = roots[2].join("trustle-init/references/cli-hooks-guide.md");
+    std::fs::write(&edited, "edited").unwrap();
+
+    let r = run(&["uninstall"]);
+    assert_eq!(r["data"]["installed"], false);
+    assert_eq!(r["data"]["skipped"], json!([edited]));
+    assert_eq!(r["diagnostics"][0]["code"], "SKILL_EDITED");
+    assert!(r["diagnostics"][0]["hint_for_ai"]
+        .as_str()
+        .unwrap()
+        .contains("--force"));
+    // The skill with an edited file stays whole: 24 - its 3 files.
+    assert_eq!(r["data"]["paths"].as_array().unwrap().len(), 21);
+    let left = |root: &std::path::Path| {
+        let mut files = vec![];
+        walk(root, &mut files);
+        files.sort();
+        files
+    };
+    assert_eq!(left(&roots[0]), [other]);
+    assert!(!roots[0].join("trustle").exists() && !roots[0].join("trustle-init").exists());
+    assert_eq!(left(&roots[1]), [mine]);
+    assert!(!roots[1].join("trustle-init").exists());
+    let kept = left(&roots[2]);
+    assert_eq!(kept.len(), 3);
+    assert!(kept.contains(&edited) && kept.contains(&roots[2].join("trustle-init/SKILL.md")));
+    assert!(!roots[2].join("trustle").exists());
+    assert_eq!(same(&project), 8);
+
+    let r = run(&["uninstall", "--force"]);
+    assert_eq!(r["data"]["paths"].as_array().unwrap().len(), 3);
+    assert_eq!(r["diagnostics"], json!([]));
+    assert!(!roots[2].join("trustle-init").exists());
+    run(&["uninstall", "--target", "project"]);
+    assert!(left(&project).is_empty());
+    assert!(!project.join("trustle").exists() && !project.join("trustle-init").exists());
+    assert_eq!(run(&["uninstall"])["data"]["paths"], json!([]));
+}
+
+/// Runs `trustle skill …` with a throwaway HOME. Returns the exit code and report.
+fn skill_in(home: &std::path::Path, work: &std::path::Path, args: &[&str]) -> (i32, Value) {
+    let out = cli()
+        .env("HOME", home)
+        .current_dir(work)
+        .args(["skill", "--json"])
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap(),
+        serde_json::from_slice(&out.stdout).unwrap(),
+    )
+}
+fn tree(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Option<Vec<u8>>)> {
+    let mut out = vec![];
+    let mut todo = vec![dir.to_owned()];
+    while let Some(dir) = todo.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.symlink_metadata().unwrap().is_dir() {
+                todo.push(path.clone());
+                out.push((path, None))
+            } else {
+                // A dangling link has no bytes; its target path is what must not change.
+                let bytes = std::fs::read(&path).unwrap_or_else(|_| {
+                    std::fs::read_link(&path)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()
+                        .into_bytes()
+                });
+                out.push((path, Some(bytes)))
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[cfg(unix)]
+#[test]
+fn skill_refuses_symlinks_and_changes_nothing() {
+    use std::os::unix::fs::symlink;
+    for (case, action) in [
+        ("references", "install"),
+        ("references", "uninstall"),
+        ("dangling", "install"),
+        ("dangling", "uninstall"),
+        ("folder", "install"),
+        ("folder", "uninstall"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        // A full, healthy install first, so that there is something to lose.
+        assert_eq!(skill_in(&home, &home, &["install"]).0, 0);
+        // The same names as the shipped files, sitting outside the skill folders.
+        for name in ["SKILL.md", "gotchas.md", "design-and-spec.md"] {
+            std::fs::write(outside.join(name), "outside").unwrap();
+        }
+        let skill = home.join(".agents/skills/trustle");
+        let link = match case {
+            "references" => {
+                std::fs::remove_dir_all(skill.join("references")).unwrap();
+                symlink(&outside, skill.join("references")).unwrap();
+                skill.join("references")
+            }
+            "dangling" => {
+                std::fs::remove_file(skill.join("SKILL.md")).unwrap();
+                symlink(outside.join("missing.md"), skill.join("SKILL.md")).unwrap();
+                skill.join("SKILL.md")
+            }
+            _ => {
+                std::fs::remove_dir_all(&skill).unwrap();
+                symlink(&outside, &skill).unwrap();
+                skill.clone()
+            }
+        };
+        let before = tree(dir.path());
+        for force in [&[][..], &["--force"][..]] {
+            let (code, r) = skill_in(&home, &home, &[&[action], force].concat());
+            assert_eq!(code, 2, "{case} {action} {r}");
+            assert_eq!(r["diagnostics"][0]["code"], "CONFIG");
+            let summary = r["diagnostics"][0]["summary_ja"].as_str().unwrap();
+            assert!(summary.contains(link.to_str().unwrap()), "{summary}");
+            assert!(summary.contains("シンボリックリンク"), "{summary}");
+            assert_eq!(r["data"]["paths"], json!([]));
+            // ~/.claude was fine, but it is left alone too: all or nothing.
+            assert_eq!(tree(dir.path()), before, "{case} {action}");
+        }
+        assert!(!outside.join("missing.md").exists());
+    }
+
+    // ~/.claude/skills itself may be a link to a shared folder. That one is followed.
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let shared = dir.path().join("agent-config/skills");
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::create_dir_all(&shared).unwrap();
+    symlink(&shared, home.join(".claude/skills")).unwrap();
+    let (code, r) = skill_in(&home, &home, &["install", "--target", "claude"]);
+    assert_eq!(code, 0, "{r}");
+    assert!(shared.join("trustle/references/gotchas.md").is_file());
+    assert!(home
+        .join(".claude/skills")
+        .symlink_metadata()
+        .unwrap()
+        .is_symlink());
+    assert_eq!(
+        skill_in(&home, &home, &["uninstall", "--target", "claude"]).0,
+        0
+    );
+    assert!(shared.is_dir() && std::fs::read_dir(&shared).unwrap().next().is_none());
+    // A dangling ~/.claude/skills is an error, not a place to create.
+    std::fs::remove_dir_all(dir.path().join("agent-config")).unwrap();
+    let (code, r) = skill_in(&home, &home, &["install", "--target", "claude"]);
+    assert_eq!(code, 2, "{r}");
+    assert!(!dir.path().join("agent-config").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn skill_replaces_files_without_writing_through_hard_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let skill = home.join(".agents/skills/trustle");
+    std::fs::create_dir_all(skill.join("references")).unwrap();
+    let outside = dir.path().join("precious.md");
+    std::fs::write(&outside, "precious").unwrap();
+    for name in ["SKILL.md", "references/gotchas.md"] {
+        std::fs::hard_link(&outside, skill.join(name)).unwrap();
+    }
+    // Without --force the edited skill is skipped as a whole.
+    let (code, r) = skill_in(&home, &home, &["install"]);
+    assert_eq!(code, 0);
+    assert_eq!(r["data"]["skipped"].as_array().unwrap().len(), 2);
+    assert!(!skill.join("references/design-and-spec.md").exists());
+    // With --force the names are swapped. The other link keeps its bytes.
+    let (code, r) = skill_in(&home, &home, &["install", "--force"]);
+    assert_eq!(code, 0, "{r}");
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "precious");
+    let shipped = cli().args(["skill", "print"]).output().unwrap().stdout;
+    assert_eq!(std::fs::read(skill.join("SKILL.md")).unwrap(), shipped);
+    assert_ne!(
+        std::fs::read(skill.join("references/gotchas.md")).unwrap(),
+        b"precious"
+    );
+    // No temporary file is left next to the targets.
+    let names: Vec<_> = tree(&home)
+        .into_iter()
+        .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        names.iter().all(|n| !n.starts_with(".trustle-")),
+        "{names:?}"
+    );
+    assert_eq!(skill_in(&home, &home, &["uninstall"]).0, 0);
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "precious");
+    assert!(!skill.exists());
+}
+
+#[test]
+fn skill_rejects_an_empty_home() {
+    let dir = tempfile::tempdir().unwrap();
+    for action in ["install", "uninstall"] {
+        let out = cli()
+            .env("HOME", "")
+            .current_dir(dir.path())
+            .args(["skill", action, "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(r["diagnostics"][0]["summary_ja"]
+            .as_str()
+            .unwrap()
+            .contains("HOME"));
+        let out = cli()
+            .env_remove("HOME")
+            .current_dir(dir.path())
+            .args(["skill", action])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+    }
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+    // The project target does not need HOME.
+    let (code, _) = skill_in(
+        std::path::Path::new(""),
+        dir.path(),
+        &["install", "--target", "project"],
+    );
+    assert_eq!(code, 0);
+    assert!(dir.path().join(".agents/skills/trustle/SKILL.md").is_file());
+}
+
+#[test]
+fn skill_upgrades_old_releases_and_keeps_edited_skills_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let skill = home.join(".agents/skills/trustle");
+    let entry = skill.join("SKILL.md");
+    std::fs::create_dir_all(&skill).unwrap();
+    let shipped = cli().args(["skill", "print"]).output().unwrap().stdout;
+    // The entry file as the previous release (commit cc02b39) installed it.
+    let old = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/skill-cc02b39.md");
+    let old = std::fs::read(old).unwrap();
+    assert_ne!(old, shipped);
+
+    // An edited old file: nothing of that skill is touched, the other skill is placed.
+    let mut edited = old.clone();
+    edited.extend_from_slice("\n自分用のメモ\n".as_bytes());
+    std::fs::write(&entry, &edited).unwrap();
+    let (code, r) = skill_in(&home, &home, &["install"]);
+    assert_eq!(code, 0);
+    assert_eq!(r["data"]["skipped"], json!([entry]));
+    assert_eq!(r["data"]["paths"].as_array().unwrap().len(), 3);
+    assert_eq!(r["diagnostics"][0]["code"], "SKILL_EDITED");
+    assert_eq!(std::fs::read(&entry).unwrap(), edited);
+    assert!(!skill.join("references").exists());
+    assert!(home.join(".agents/skills/trustle-init/SKILL.md").is_file());
+    // Uninstall treats it the same way.
+    let (code, r) = skill_in(&home, &home, &["uninstall"]);
+    assert_eq!(code, 0);
+    assert_eq!(r["data"]["skipped"], json!([entry]));
+    assert_eq!(std::fs::read(&entry).unwrap(), edited);
+
+    // The untouched old file is brought up to date together with its references.
+    std::fs::write(&entry, &old).unwrap();
+    let (code, r) = skill_in(&home, &home, &["install"]);
+    assert_eq!(code, 0);
+    assert_eq!(r["data"]["skipped"], json!([]));
+    assert_eq!(r["diagnostics"], json!([]));
+    assert_eq!(std::fs::read(&entry).unwrap(), shipped);
+    for name in [
+        "design-and-spec",
+        "options-and-review",
+        "living-and-rattle",
+        "gotchas",
+    ] {
+        assert!(skill.join(format!("references/{name}.md")).is_file());
+    }
+
+    // New references next to an edited entry file: uninstall keeps the set together.
+    std::fs::write(&entry, &edited).unwrap();
+    let (code, r) = skill_in(&home, &home, &["uninstall"]);
+    assert_eq!(code, 0);
+    assert_eq!(r["data"]["skipped"], json!([entry]));
+    assert_eq!(r["data"]["paths"].as_array().unwrap().len(), 3);
+    assert_eq!(std::fs::read(&entry).unwrap(), edited);
+    assert!(skill.join("references/gotchas.md").is_file());
+    assert!(!home.join(".agents/skills/trustle-init").exists());
+    // An untouched old file alone is removed without --force.
+    std::fs::remove_dir_all(skill.join("references")).unwrap();
+    std::fs::write(&entry, &old).unwrap();
+    assert_eq!(skill_in(&home, &home, &["uninstall"]).0, 0);
+    assert!(!skill.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn skill_install_rolls_back_when_a_write_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    // ~/.claude comes first and is writable. ~/.agents fails halfway through.
+    let entry = home.join(".agents/skills/trustle/SKILL.md");
+    let locked = home.join(".agents/skills/trustle-init/references");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    std::fs::write(&entry, "mine").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let before = tree(&home);
+    let (code, r) = skill_in(&home, &home, &["install", "--force"]);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(code, 2, "{r}");
+    let summary = r["diagnostics"][0]["summary_ja"].as_str().unwrap();
+    assert!(summary.contains("元に戻しました"), "{summary}");
+    assert_eq!(r["data"]["paths"], json!([]));
+    // Created files and folders are gone, and the replaced file has its old text.
+    assert_eq!(tree(&home), before);
+    assert_eq!(std::fs::read_to_string(&entry).unwrap(), "mine");
+}
+
+#[cfg(unix)]
+#[test]
+fn installer_stops_when_skills_cannot_be_placed() {
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/install.sh");
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let bin = dir.path().join("bin");
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(home.join(".agents/skills")).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    let run = |home: &std::path::Path| {
+        Command::new("sh")
+            .arg(&script)
+            .env("HOME", home)
+            .env("TRUSTLE_BIN_DIR", &bin)
+            .env("TRUSTLE_BINARY", env!("CARGO_BIN_EXE_trustle"))
+            .current_dir(&work)
+            .output()
+            .unwrap()
+    };
+    // An empty HOME stops before anything is installed.
+    let out = run(std::path::Path::new(""));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(!bin.exists() && std::fs::read_dir(&work).unwrap().next().is_none());
+
+    let link = home.join(".agents/skills/trustle");
+    std::os::unix::fs::symlink(dir.path().join("elsewhere"), &link).unwrap();
+    let out = run(&home);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(!stdout.contains("話しかけてください") && !stdout.contains("claude mcp add"));
+    assert!(String::from_utf8(out.stderr)
+        .unwrap()
+        .contains("スキルを配置できませんでした"));
+    assert!(!home.join(".agents/skills/trustle-init").exists());
+
+    std::fs::remove_file(&link).unwrap();
+    let out = run(&home);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("話しかけてください") && stdout.contains("claude mcp add"));
+    assert!(home.join(".agents/skills/trustle-init/SKILL.md").is_file());
+    assert!(std::fs::read_dir(&work).unwrap().next().is_none());
+}
+
+#[test]
 fn format_rechecks_generated_source() {
     let mut server = Server(
         cli()

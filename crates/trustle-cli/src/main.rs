@@ -99,12 +99,19 @@ enum Cmd {
 }
 #[derive(Subcommand)]
 enum Skill {
-    Print,
+    /// 同梱スキルのファイルを標準出力に出す
+    Print {
+        #[arg(long,default_value="trustle",value_parser=skill::NAMES)]
+        skill: String,
+        /// スキル内のパス（例 references/gotchas.md）
+        #[arg(long, default_value = "SKILL.md")]
+        file: String,
+    },
     #[command(after_help = skill::HELP)]
     Install {
         #[arg(long,value_parser=["claude","codex","agents","project"])]
         target: Option<String>,
-        /// 変更済みの SKILL.md も対象にする
+        /// 変更済みのファイルも対象にする
         #[arg(long)]
         force: bool,
     },
@@ -112,7 +119,7 @@ enum Skill {
     Uninstall {
         #[arg(long,value_parser=["claude","codex","agents","project"])]
         target: Option<String>,
-        /// 変更済みの SKILL.md も対象にする
+        /// 変更済みのファイルも対象にする
         #[arg(long)]
         force: bool,
     },
@@ -242,7 +249,7 @@ async fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Cmd::Selftest { only } => living::selftest(only.as_deref()),
         Cmd::Doctor => trustle_worker::doctor(),
         Cmd::Skill { action } => match action {
-            Skill::Print => response(json!({"text":skill::TEXT})),
+            Skill::Print { skill, file } => skill::print(&skill, &file),
             Skill::Install { target, force } => skill::change(target, true, force),
             Skill::Uninstall { target, force } => skill::change(target, false, force),
         },

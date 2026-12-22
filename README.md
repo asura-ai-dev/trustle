@@ -29,7 +29,24 @@ target/debug/trustle mcp --file examples/login-lock.trustle
 
 MCP は標準入出力と `serve` の `POST /mcp` に対応します。標準入出力の `preview_url` は MCP プロセスの稼働中に有効です。CLI は成功時に 0、設計エラー・探索打ち切り・証明失敗で 1、引数などの設定エラーで 2、ワーカーの設定漏れ・接続障害・タイムアウトで 3 を返します。警告も失敗にするには `check --strict` を使います。
 
-手元のビルドをインストールする場合は `TRUSTLE_BINARY="$PWD/target/debug/trustle" sh tools/install.sh` を実行します。バイナリの既定の配置先は `~/.local/bin` です。同梱スキルの配置先は `skill install --help` で確認できます。
+手元のビルドをインストールする場合は `TRUSTLE_BINARY="$PWD/target/debug/trustle" sh tools/install.sh` を実行します。バイナリの既定の配置先は `~/.local/bin` です。導入が終わったら、AI に「trustle-init」と話しかけると初期設定を対話で進められます。
+
+## 同梱スキル
+
+AI 向けの手順書を 2 つ同梱しています。どちらも段階的開示の構成で、普段読み込まれるのは入口の `SKILL.md`（80〜120 行）だけです。細かい手順は `references/*.md` に分け、`SKILL.md` の参照表に書いた場面になったときだけ AI が開きます。
+
+| スキル | 役割 | `references/` |
+|---|---|---|
+| `trustle` | 設計を書いて抜け道を検査し、図で確認してもらい、必要なら本家 Rattle で証明する | `design-and-spec.md`（書き方と検査結果の読み方）、`options-and-review.md`（案の比較と確認画面）、`living-and-rattle.md`（育つ設計手帖・証明・誠実な報告）、`gotchas.md`（落とし穴集） |
+| `trustle-init` | 導入後の初期設定を対話で進める。現状の診断 → 対話 → `--dry-run` で変更内容を見せて承諾 → 実行と確認。人の承諾なしに設定ファイルを書き換えない | `cli-hooks-guide.md`（Claude / Codex / agy / Grok と Git の hooks）、`mcp-and-rattle-setup.md`（育つ設計手帖の登録・MCP 登録・VPS の Rattle 接続） |
+
+```sh
+trustle skill install                 # 両方のスキルをフォルダごと配置する
+trustle skill uninstall               # 配置したファイルと、空になったフォルダを消す
+trustle skill print --skill trustle-init --file references/cli-hooks-guide.md
+```
+
+配置先は `skill install --help` で確認できます。手で書き換えたファイルがあるスキルは、`--force` を付けない限りスキルごと上書きも削除もしません（古い `SKILL.md` に新しい `references/` だけが混ざるのを防ぐため）。過去の版の `SKILL.md` がそのまま残っている場合は、`--force` なしで最新に更新します。スキルのフォルダやファイルがシンボリックリンクの場合は、リンク先を書き換えないよう、何も変更せずに終了コード 2 で終わります（`~/.claude/skills` 自体が共有フォルダへのリンクである場合は、そのまま使えます）。書き込みは一時ファイルからの置き換えで行い、途中で失敗したときは今回の変更を元に戻します。`skill print` は既定で `trustle` の `SKILL.md` を出力します。
 
 ## 育つ設計手帖
 
@@ -93,6 +110,6 @@ node tools/test-wasm.mjs
 
 ## 構成の特徴
 
-- **AI ファーストの全操作面**：CLI（JSON 出力＋修正ヒント付きエラー）・HTTP API・MCP（学ぶ / 組み立てる / 確かめる / 試す）・`SKILL.md` をすべて AI が扱いやすい形に統一。
+- **AI ファーストの全操作面**：CLI（JSON 出力＋修正ヒント付きエラー）・HTTP API・MCP（学ぶ / 組み立てる / 確かめる / 試す）・同梱スキル（`trustle` / `trustle-init`）をすべて AI が扱いやすい形に統一。
 - **1 本の実行ファイルに集約**：Rust 単一バイナリの中に、設計チェッカー・変換器・HTTP API・MCP・ブラウザ確認画面（TypeScript を埋め込み）をすべて入れる。
 - **Rattle はワーカー分離**：普段の抜け道チェックと確認画面は Rust（Mac / Linux / ブラウザ）で即座に動き、本物の Rattle（x86-64 Linux 専用）による証明が必要なときだけ別ワーカー（Linux / Docker / VPS）へ逃がす。
