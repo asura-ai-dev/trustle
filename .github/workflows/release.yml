@@ -1,11 +1,12 @@
 name: Release
 
-# Pushing a v* tag builds every binary and publishes a GitHub Release.
+# Matching tags build every binary and publish a GitHub Release.
 # A manual run on a branch only builds: the binaries stay as workflow artifacts.
 # A manual run on a v* tag publishes, or replaces the assets of that release.
 on:
   push:
-    tags: ["v*"]
+    # v0.1.1 is packaged and published separately.
+    tags: ["v*", "!v0.1.1"]
   workflow_dispatch:
 
 permissions:
@@ -48,7 +49,10 @@ jobs:
       - name: Install web dependencies
         run: npm --prefix web ci
       # crates/trustle-living/build.rs builds the web UI that the binary embeds.
-      - run: cargo build --release --locked -p trustle-cli
+      - name: Build the release binary
+        run: |
+          export RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$GITHUB_WORKSPACE=/src"
+          cargo build --release --locked -p trustle-cli
       - name: Test the binary and name the asset
         run: |
           target/release/trustle --version

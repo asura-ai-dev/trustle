@@ -45,7 +45,7 @@ curl -fsSL https://raw.githubusercontent.com/asura-ai-dev/trustle/main/tools/ins
 
 [インストーラー](tools/install.sh)は、GitHub の最新リリースから手元の環境に合う実行ファイルを `~/.local/bin` に置きます。同梱の 2 つのスキルは `~/.agents/skills` に置き、`~/.claude` や `~/.codex` があれば、その中の `skills` にも置きます。`~/.local/bin` に `PATH` を通しておいてください。実行ファイルの置き場所は `TRUSTLE_BIN_DIR` で変えられます。
 
-配布するのは macOS（Apple シリコン・Intel）と Linux（x86-64・arm64）用です。Linux 用は Ubuntu 24.04 でビルドするため、glibc 2.39 以降が必要になることがあります。
+ビルド済みの実行ファイルは **macOS（Apple Silicon / arm64）** と **Linux（x86_64、glibc 2.34 以降）** 向けに配布しています。Intel Mac、Linux arm64、Windows では、`cargo build --release` でソースからビルドして利用できます。
 
 <details>
 <summary><b>手元でビルドする場合</b>（時間は長めにかかります）</summary>
@@ -56,6 +56,11 @@ curl -fsSL https://raw.githubusercontent.com/asura-ai-dev/trustle/main/tools/ins
 git clone https://github.com/asura-ai-dev/trustle.git
 cd trustle
 cargo build --release --locked -p trustle-cli
+```
+
+Windows では `target\release\trustle.exe` を直接実行します。macOS と Linux では次のコマンドで実行ファイルとスキルをインストールします。
+
+```sh
 TRUSTLE_BINARY="$PWD/target/release/trustle" sh tools/install.sh
 ```
 
@@ -260,4 +265,4 @@ node tools/test-wasm.mjs
 
 ## ライセンス
 
-[MIT](LICENSE)
+[MIT](LICENSE) · [第三者ライセンス一覧](THIRD-PARTY-NOTICES.md)

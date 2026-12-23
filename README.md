@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/asura-ai-dev/trustle/main/tools/ins
 
 The [installer](tools/install.sh) downloads the binary for your machine from the latest GitHub Release into `~/.local/bin`. It also installs the two bundled skills into `~/.agents/skills`, and into `~/.claude/skills` and `~/.codex/skills` if you have `~/.claude` or `~/.codex`. Make sure `~/.local/bin` is on your `PATH`. Set `TRUSTLE_BIN_DIR` to put the binary somewhere else.
 
-Binaries are built for macOS (Apple silicon and Intel) and Linux (x86-64 and arm64). The Linux binaries are built on Ubuntu 24.04 and may need glibc 2.39 or newer.
+Prebuilt binaries are available for **macOS (Apple Silicon / arm64)** and **Linux (x86_64, glibc 2.34+)**. On Intel Macs, Linux arm64 and Windows, build from source with `cargo build --release`.
 
 <details>
 <summary><b>Build from source instead</b> (takes longer)</summary>
@@ -53,6 +53,11 @@ You need stable Rust, Node.js 22.12 or newer, and npm. The build also compiles t
 git clone https://github.com/asura-ai-dev/trustle.git
 cd trustle
 cargo build --release --locked -p trustle-cli
+```
+
+On Windows, run `target\release\trustle.exe` directly. On macOS and Linux, install the binary and bundled skills with the following command.
+
+```sh
 TRUSTLE_BINARY="$PWD/target/release/trustle" sh tools/install.sh
 ```
 
@@ -75,7 +80,7 @@ trustle serve --watch login-lock-buggy.trustle
 
 If you cloned the repository, run `trustle serve --watch examples/login-lock-buggy.trustle` instead.
 
-Open <http://127.0.0.1:3456/> and press **抜け道を再生** ("play the loophole"). Two suggested fixes appear next to the diagram, and adopting one saves it to the file.
+Open <http://127.0.0.1:3456/> and press **Replay issue**. Two suggested fixes appear next to the diagram, and adopting one saves it to the file.
 
 Then try your own idea with your agent:
 
@@ -89,7 +94,7 @@ Trustle searches every reachable combination of states and variables, breadth fi
 
 ### Edit on the diagram and compare AI options
 
-`trustle serve` shows the diagram, the promises and a try-it-yourself panel. You can edit the design on the diagram, or have your AI present one to four options. Each option is checked, and you can compare it with the current design or with another option: additions and changes in blue, parts that exist only on the other side as dashed lines. Nothing changes until you press **この案を採用して反映** ("adopt this option").
+`trustle serve` shows the diagram, the promises and a try-it-yourself panel. You can edit the design on the diagram, or have your AI present one to four options. Each option is checked, and you can compare it with the current design or with another option: additions and changes in blue, parts that exist only on the other side as dashed lines. Nothing changes until you press **Adopt this option**.
 
 ### A living design notebook
 
@@ -257,4 +262,4 @@ Serve `web/dist-static` with any static file server.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.md)
