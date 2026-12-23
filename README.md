@@ -1,84 +1,186 @@
+English | [日本語](README.ja.md)
+
 # Trustle
 
-非エンジニアが「AI の作った設計は、本当に自分の思っている通りか・変な抜け道がないか」を、**図・操作のお試し・日本語訳**で確かめられる道具。
+[![CI](https://github.com/asura-ai-dev/trustle/actions/workflows/ci.yml/badge.svg)](https://github.com/asura-ai-dev/trustle/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**設計テキストの作成・検証・変換・MCP・HTTP API・CLI はすべて AI が使う前提**で設計し、人はブラウザの確認画面で見て触って納得するだけに絞る。
+**Find the loopholes in an AI-written design before anyone writes the code.**
 
-## ローカルで試す
+- **AI writes, Trustle checks.** Your AI agent turns a plain-language request into states, actions and promises. Trustle walks through every reachable combination and returns the shortest path to any broken promise.
+- **You decide by looking, not by reading code.** Diagrams, flow playback, promises that light up on the diagram, and side-by-side AI options let people who don't program confirm that the design is what they meant.
+- **Go further when it matters.** Hand the design to Anthropic's [Rattle](https://github.com/anthropics/rattle) for a mathematical proof, and let hooks keep a living design notebook up to date.
 
-Rust と Node.js（22.12 以降）、npm が必要です。初回のビルドで Web の依存を取得し、画面を実行ファイルに埋め込みます。
+## What it catches
 
-```sh
-cargo build -p trustle-cli
-target/debug/trustle serve --watch examples/login-lock-buggy.trustle
+The bundled sample, [`login-lock-buggy.trustle`](examples/login-lock-buggy.trustle), locks an account after three wrong passwords. It looks reasonable until someone resets the password:
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> LoggedOut
+    LoggedOut --> LoggedOut: wrong password, 1st and 2nd
+    LoggedOut --> Locked: wrong password, 3rd
+    LoggedOut --> LoggedIn: correct password
+    LoggedIn --> LoggedOut: log out
+    Locked --> LoggedOut: admin unlocks
+    Locked --> LoggedIn: password reset (loophole)
 ```
 
-[確認画面](http://127.0.0.1:3456/) で「抜け道を再生」を押すと、3回間違えた後にパスワードを再設定するとログインできる様子を確認できます。修正版は `examples/login-lock.trustle` です。
+`trustle check` reports that four actions (wrong, wrong, wrong, reset) break the promise "never logged in after three failures", and returns each step so the AI can fix it.
 
-共有リンクには設計の全文が入ります。同じ配信先を開ける人にだけ渡してください。サーバーに認証はありません。既定の公開範囲は手元の端末だけです。
+> [!NOTE]
+> The browser UI, CLI messages and bundled skills are currently in Japanese. JSON keys, diagnostic codes and MCP tool names are in English.
 
-## AI から使う
+## Quickstart: try it in 30 seconds
 
-```sh
-target/debug/trustle spec
-target/debug/trustle check examples/login-lock.trustle --json
-target/debug/trustle simulate examples/login-lock.trustle --events password_ng,password_ng --json
-target/debug/trustle explain examples/login-lock.trustle --format md
-target/debug/trustle mcp --file examples/login-lock.trustle
-```
-
-MCP は標準入出力と `serve` の `POST /mcp` に対応します。標準入出力の `preview_url` は MCP プロセスの稼働中に有効です。CLI は成功時に 0、設計エラー・探索打ち切り・証明失敗で 1、引数などの設定エラーで 2、ワーカーの設定漏れ・接続障害・タイムアウトで 3 を返します。警告も失敗にするには `check --strict` を使います。
-
-手元のビルドをインストールする場合は `TRUSTLE_BINARY="$PWD/target/debug/trustle" sh tools/install.sh` を実行します。バイナリの既定の配置先は `~/.local/bin` です。導入が終わったら、AI に「trustle-init」と話しかけると初期設定を対話で進められます。
-
-## 同梱スキル
-
-AI 向けの手順書を 2 つ同梱しています。どちらも段階的開示の構成で、普段読み込まれるのは入口の `SKILL.md`（80〜120 行）だけです。細かい手順は `references/*.md` に分け、`SKILL.md` の参照表に書いた場面になったときだけ AI が開きます。
-
-| スキル | 役割 | `references/` |
-|---|---|---|
-| `trustle` | 設計を書いて抜け道を検査し、図で確認してもらい、必要なら本家 Rattle で証明する | `design-and-spec.md`（書き方と検査結果の読み方）、`options-and-review.md`（案の比較と確認画面）、`living-and-rattle.md`（育つ設計手帖・証明・誠実な報告）、`gotchas.md`（落とし穴集） |
-| `trustle-init` | 導入後の初期設定を対話で進める。現状の診断 → 対話 → `--dry-run` で変更内容を見せて承諾 → 実行と確認。人の承諾なしに設定ファイルを書き換えない | `cli-hooks-guide.md`（Claude / Codex / agy / Grok と Git の hooks）、`mcp-and-rattle-setup.md`（育つ設計手帖の登録・MCP 登録・VPS の Rattle 接続） |
+### 1. Install
 
 ```sh
-trustle skill install                 # 両方のスキルをフォルダごと配置する
-trustle skill uninstall               # 配置したファイルと、空になったフォルダを消す
-trustle skill print --skill trustle-init --file references/cli-hooks-guide.md
+curl -fsSL https://raw.githubusercontent.com/asura-ai-dev/trustle/main/tools/install.sh | sh
 ```
 
-配置先は `skill install --help` で確認できます。手で書き換えたファイルがあるスキルは、`--force` を付けない限りスキルごと上書きも削除もしません（古い `SKILL.md` に新しい `references/` だけが混ざるのを防ぐため）。過去の版の `SKILL.md` がそのまま残っている場合は、`--force` なしで最新に更新します。スキルのフォルダやファイルがシンボリックリンクの場合は、リンク先を書き換えないよう、何も変更せずに終了コード 2 で終わります（`~/.claude/skills` 自体が共有フォルダへのリンクである場合は、そのまま使えます）。書き込みは一時ファイルからの置き換えで行い、途中で失敗したときは今回の変更を元に戻します。`skill print` は既定で `trustle` の `SKILL.md` を出力します。
+The [installer](tools/install.sh) downloads the binary for your machine from the latest GitHub Release into `~/.local/bin`. It also installs the two bundled skills into `~/.agents/skills`, and into `~/.claude/skills` and `~/.codex/skills` if you have `~/.claude` or `~/.codex`. Make sure `~/.local/bin` is on your `PATH`. Set `TRUSTLE_BIN_DIR` to put the binary somewhere else.
 
-## 育つ設計手帖
+Binaries are built for macOS (Apple silicon and Intel) and Linux (x86-64 and arm64). The Linux binaries are built on Ubuntu 24.04 and may need glibc 2.39 or newer.
 
-`trustle living init` でリポジトリ内の設計を登録し、`trustle living build` で検査を通った版を `.trustle-living/index.html` にまとめます。コメントだけでは版は上がりません。抜け道や構文エラーは保留し、注意と探索打ち切りには印を付けます。`living note <slug> "理由"` で最新版に追記し、`living remove <slug>` で履歴を残して一覧から外せます。
+<details>
+<summary><b>Build from source instead</b> (takes longer)</summary>
 
-`trustle living serve` は [読み取り専用の手帖](http://127.0.0.1:3457/) を監視・配信します。Tailscale Serve 経由では `--allow-host <端末名>.<tailnet>.ts.net` を追加します。監視だけなら `living watch`、更新漏れの確認には `living status --check` を使います。単体 HTML は生成時点の記録です。最新の Rattle 証明は配信時と status で設計と照合します。MCP でも `living_status`、`living_build`、`living_url` が使えます。
-
-自動更新は `trustle hooks status` と `trustle hooks install --cli all --dry-run` で確認し、本人の了承後に `--dry-run` を外します。対象は `claude|codex|agy|grok|all`、Git の pre-commit だけなら `--git` です。Codex の承認は本人が行います。`trustle hooks uninstall` で解除できます。hook は証明や git add を実行しません。
-
-## 案を図で見比べる
-
-「いまの設計」と各案を押すと、図・守る約束・操作のお試しが切り替わります。青は追加と変更、薄い破線は削除です。「この案を採用して反映」を押すまで設計は変わりません。監視中のファイルには採用時に保存します。共有リンクと WASM 単体版ではブラウザ内に反映し、「図を編集」からファイルを持ち帰れます。
+You need stable Rust, Node.js 22.12 or newer, and npm. The build also compiles the web UI and embeds it in the binary.
 
 ```sh
-trustle suggest examples/login-lock-buggy.trustle --json
-trustle serve design.trustle --watch --options options.json
+git clone https://github.com/asura-ai-dev/trustle.git
+cd trustle
+cargo build --release --locked -p trustle-cli
+TRUSTLE_BINARY="$PWD/target/release/trustle" sh tools/install.sh
 ```
 
-- `suggest` は約束に違反する直前の操作を外す案、初期状態へ戻す案を再検査し、エラーが減る案を最大2件返します。AI の案がなければ画面にも自動で出ます。
-- `--options` の JSON と `POST /api/options`、MCP の `present_options` は共通で、質問 `question` と1〜4件の `options` を渡します。各案に一意の `id`、`title`、変更後の全文 `source`（256 KiB 以内）が必要です。`label`、`recommended`、`reason`、文字列の配列 `pros` と `cons` も指定できます。比較元の全文 `base_source` を添えると、ファイルとの食い違いを検出できます。
-- `present_options` の `data.preview_url` を人に渡し、`get_selection` で `data.selected` が真になったら `option_id` と `source` を取得します。ファイルを指定しない MCP では結果はプロセス内だけに残ります。新しい提案の登録や `DELETE /api/options` で選択結果を消せます。
+</details>
 
-## 検査と証明の範囲
+### 2. Say `trustle-init` to your AI agent
 
-- 状態と変数の組み合わせを幅優先で調べます。変数の更新は同時です。同じ操作に複数の行き先がある場合、全探索ではすべてを調べます。手動操作では `enabled` の `transition` を使って `@番号` でも選べます。
-- `reachable` は一度でも条件を満たすかを調べます。例題の `can_recover` はログイン状態への到達だけを表します。ロック解除後に限定して調べるには、ロックされた履歴を変数で持たせます。
-- `export --target lean` の定理は `sorry` を含むひな形です。`--target rattle` は [Rattle の契約](https://github.com/anthropics/rattle/blob/main/rattle/docs/GUIDE.md) と AnTT の仕様、自動証明用の `proofs/Lib.antt` を生成します。生成だけでは未証明です。
-- `prove` の既定は `fake` で、設計の探索だけを行います。Lean や単体の `rattle build` でひな形を処理しても `proved` は `false` です。
+Open your agent in the repository you want to set up and type:
 
-### 本家 Rattle で証明する
+> trustle-init
 
-SSH 先の `/opt/trustle-rattle` に Docker Compose の `docker-compose.yml` と、ビルド済みの `rattle-prebuilt` サービスを用意します。生成したコードと仕様が送られるため、信頼できる接続先を指定してください。
+The skill looks at your current setup, asks what you want, shows you what will change, and only then sets up the hooks, the living design notebook, MCP and, if you want it, a Rattle server.
+
+### 3. See a loophole
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/asura-ai-dev/trustle/main/examples/login-lock-buggy.trustle
+trustle serve --watch login-lock-buggy.trustle
+```
+
+If you cloned the repository, run `trustle serve --watch examples/login-lock-buggy.trustle` instead.
+
+Open <http://127.0.0.1:3456/> and press **抜け道を再生** ("play the loophole"). Two suggested fixes appear next to the diagram, and adopting one saves it to the file.
+
+Then try your own idea with your agent:
+
+> Use trustle to check this design: an order can be cancelled until it ships, and a cancelled order must never ship. Show me the diagram.
+
+## Features
+
+### Exhaustive check
+
+Trustle searches every reachable combination of states and variables, breadth first, so the loophole it reports is a shortest one. It also reports unreachable states, dead ends, ambiguous or unused actions, out-of-range values, and promises that are always true and therefore check nothing. If a design exceeds the search limits (100,000 combinations and a depth of 1,000 by default), the result is `incomplete`, never a pass.
+
+### Edit on the diagram and compare AI options
+
+`trustle serve` shows the diagram, the promises and a try-it-yourself panel. You can edit the design on the diagram, or have your AI present one to four options. Each option is checked, and you can compare it with the current design or with another option: additions and changes in blue, parts that exist only on the other side as dashed lines. Nothing changes until you press **この案を採用して反映** ("adopt this option").
+
+### A living design notebook
+
+`trustle living` collects the designs in a repository into one full-width, notebook-style page with light and dark themes.
+
+- **Flow playback**: play, pause or step through representative routes on the diagram.
+- **Linked promises**: hover over or tap a promise to light up the matching part of the diagram.
+- **Versions**: a new version is recorded when a design's meaning changes, not when only comments change. You can overlay the differences from the previous version.
+- **Checked designs only**: a design with errors is held back. A design with warnings is published with a mark.
+
+### Hooks for four CLIs
+
+`trustle hooks` updates the notebook after your agent edits a design. It supports Claude Code, Codex, `agy` and Grok, plus a Git `pre-commit` hook. The hooks never run proofs or `git add`.
+
+### MCP server and two skills
+
+One binary provides 13 [MCP tools](#mcp) and two agent skills. `trustle` writes, checks and reviews designs. `trustle-init` handles the first-time setup.
+
+### Browser-only version
+
+The checker also compiles to WebAssembly. You can host the static build anywhere and check designs [without a server](#development).
+
+### Proof with Rattle
+
+Trustle can generate Rattle code and contracts from a design and [have Rattle prove them](#proving-a-design-with-rattle).
+
+## Commands
+
+Every command accepts `--json`.
+
+| Command | What it does |
+|---|---|
+| `trustle spec` | Print the one-page guide to the design format, written for AI agents |
+| `trustle check <file>` | Search for loopholes. `--strict` also fails on warnings. `--max-states` and `--max-depth` change the limits |
+| `trustle suggest <file>` | Suggest up to two fixes, rechecked by Trustle |
+| `trustle simulate <file> --events a,b` | Run actions in order and show the state after each one |
+| `trustle explain <file>` | Describe the design in plain Japanese. `--format md` prints Markdown |
+| `trustle serve [file]` | Open the review page on port 3456. `--watch` follows the file and allows saving. `--options <json>` shows AI options |
+| `trustle living <action>` | Manage the notebook: `init`, `build`, `status`, `note`, `remove`, `serve` (port 3457), `watch` |
+| `trustle hooks <action>` | `install`, `uninstall` or `status`. Options: `--cli claude\|codex\|agy\|grok\|all`, `--git`, `--scope user\|project`, `--dry-run` |
+| `trustle export <file> --target lean\|rattle` | Generate a template. `-o <dir>` writes it to files |
+| `trustle prove <file>` | Run a proof. The default worker, `fake`, only repeats the design check |
+| `trustle mcp` | Start the MCP server on standard input and output. `--file <file>` sets a default design |
+| `trustle skill <action>` | `install`, `uninstall` or `print` the bundled skills |
+| `trustle doctor` | Show which proof environments are available |
+| `trustle selftest` | Run the built-in checks of the checker itself |
+
+Exit codes: `0` success, `1` design error, incomplete search or failed proof, `2` invalid arguments or configuration, `3` proof worker unavailable, failed or timed out.
+
+### Set up the notebook and hooks by hand
+
+```sh
+trustle living init                            # register the .trustle files in this repository
+trustle living serve                           # http://127.0.0.1:3457/
+trustle hooks install --cli claude --dry-run   # show the change; remove --dry-run to apply it
+trustle hooks uninstall --cli claude           # undo
+```
+
+`trustle living build` also writes the notebook to `.trustle-living/index.html`, which opens without a server. Codex hooks can only be installed with user scope, and you need to approve them in Codex.
+
+The [hooks guide](skills/trustle-init/references/cli-hooks-guide.md) and the [JSON format for `--options`](skills/trustle/references/options-and-review.md) are documented in Japanese.
+
+## MCP
+
+```sh
+claude mcp add trustle -- trustle mcp
+codex mcp add trustle -- trustle mcp
+```
+
+If `trustle` isn't on the `PATH` of your agent, use the full path to the binary.
+
+| Tool | What it does |
+|---|---|
+| `get_spec`, `get_example` | Read the design format and the examples |
+| `check_design` | Search for loopholes |
+| `simulate_design` | Run actions in order |
+| `explain_design` | Describe the design in Japanese |
+| `preview_url` | Create a link to the review page. It works while the MCP server is running |
+| `present_options`, `get_selection` | Show design options to a person and read their choice |
+| `export_formal` | Generate a Lean or Rattle template |
+| `prove_design` | Run a proof |
+| `living_status`, `living_build`, `living_url` | Check, update and link to the notebook |
+
+The server also offers four resources (`trustle://spec`, `trustle://examples/login-lock`, `trustle://examples/login-lock-buggy` and `trustle://living/ledger`) and one prompt, `design_from_plain_japanese`. While `trustle serve` is running, the same tools are available at `POST /mcp`. There, `living_build` works only when the page can save to a watched file.
+
+## Proving a design with Rattle
+
+Rattle runs only on x86-64 Linux, so Trustle sends the proof to a worker. **Trustle doesn't include Rattle or a Rattle image. You prepare the worker yourself.** The usual setup is a Linux server that you can reach over SSH with a key:
+
+1. Install Docker Compose on the server and put a `docker-compose.yml` in `/opt/trustle-rattle`. It must define a service named `rattle-prebuilt`, with the Rattle source in `/opt/rattle/rattle` and a working Bazel.
+2. Point Trustle at the server, check the connection, and run the proof:
 
 ```sh
 export TRUSTLE_SSH_HOST=user@your-host
@@ -86,30 +188,73 @@ trustle doctor --json
 trustle prove examples/login-lock.trustle --target rattle --worker ssh --json
 ```
 
-Compose の場所は `TRUSTLE_RATTLE_COMPOSE_DIR`（絶対パス）、証明の制限時間は `TRUSTLE_RATTLE_TIMEOUT_SECS`（既定 180 秒、1〜1800 秒）で変更できます。`local` と `docker`（`TRUSTLE_DOCKER_IMAGE`）でも、実行先の `/opt/rattle/rattle` に本家のソースと Bazel の実行環境があれば証明できます。
+`trustle doctor` recognizes the Compose setup only if its image is tagged `rattle-starter-rattle-prebuilt:local`. `prove` doesn't depend on the tag.
 
-`PROVED` は生成した各関数の契約・範囲・不変条件が証明できたことを示します。`reachable` の証明や本番アプリの動作は対象外です。`PROOF_FAILED`（E301）なら関数と証明できなかった条件を、`WORKER_ERROR` なら実行環境を確認してください。
+| `proof_status` | Meaning |
+|---|---|
+| `PROVED` | Rattle proved the contracts, value ranges and promises of every generated function |
+| `PROOF_FAILED` | Rattle rejected a proof (`E301`). The report names the function and, when Rattle gives one, the goal that failed |
+| `TEMPLATE_CHECKED` | Lean, or a standalone `rattle build`, accepted the template. Nothing is proved |
+| `SIMULATED` | The `fake` worker ran. Nothing is proved |
+| `WORKER_ERROR` | The worker is missing, unreachable, failed or timed out |
 
-## テストとブラウザ単体版
+| Variable | Use |
+|---|---|
+| `TRUSTLE_SSH_HOST` | Destination for `--worker ssh` |
+| `TRUSTLE_RATTLE_COMPOSE_DIR` | Absolute path of the Compose folder. Default: `/opt/trustle-rattle` |
+| `TRUSTLE_RATTLE_TIMEOUT_SECS` | Time limit from 1 to 1800 seconds. Default: 180 |
+| `TRUSTLE_DOCKER_IMAGE` | Image for `--worker docker` |
+
+`--worker local` and `--worker docker` can also prove a design if `/opt/rattle/rattle` and Bazel exist where they run.
+
+## What the results do and don't tell you
+
+| | It tells you | It doesn't tell you |
+|---|---|---|
+| **Check** (`trustle check`) | Whether any reachable combination in the design breaks a promise, within the search limits | Whether you wrote down the right promises, or whether your real application follows the design |
+| **Export** (`trustle export`) | What the design looks like as Lean or Rattle code | That anything is proved. The Lean theorems contain `sorry` |
+| **Proof** (`PROVED` from Rattle) | That the generated functions meet their contracts, ranges and promises | That goals (`reachable`) can be reached, or that your production code and its environment are correct |
+
+A `reachable` goal is met if its condition holds at least once. In the sample, `can_recover` therefore shows only that the logged-in state can be reached, not that it can be reached after a lock.
+
+## Security
+
+- **Keep the servers local.** `trustle serve` and `trustle living serve` listen on `127.0.0.1` by default and have no authentication. If you use `--host` to expose `trustle serve --watch` on a network address, anyone who can reach it may be able to change the watched file.
+- **Share links contain the whole design.** The design text is compressed into the URL, not encrypted. Send links only to people who may read all of it.
+- **Proof workers receive your design.** The `ssh` worker sends the generated code and contracts to the server. Use a server you trust.
+- **Rattle is a research preview.** Its authors say it isn't security audited or maintained, has known holes, and shouldn't be used in production. Read [its security notes](https://github.com/anthropics/rattle#security-considerations) before relying on a proof.
+- **The installer doesn't verify checksums.** Each release includes `SHA256SUMS.txt` so that you can compare them yourself.
+
+## Development
 
 ```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets
 cargo test --workspace
 cargo run -p trustle-cli -- selftest --json
+```
+
+To build and test the browser-only version:
+
+```sh
 rustup target add wasm32-unknown-unknown
+npm --prefix web ci
 npm --prefix web run build:static
+cargo build -p trustle-cli
 node tools/test-wasm.mjs
 ```
 
-`web/dist-static` を静的ファイルとして配信すると、ブラウザの中だけで検査と操作を試せます。
+Serve `web/dist-static` with any static file server.
 
-## 何を解くか
+| Path | Contents |
+|---|---|
+| `crates/trustle-core`, `crates/trustle-check` | The design format, and the checker |
+| `crates/trustle-cli` | The CLI, HTTP server, MCP server and hooks |
+| `crates/trustle-living` | The living design notebook |
+| `crates/trustle-export`, `crates/trustle-worker` | Lean and Rattle output, and the proof workers |
+| `crates/trustle-wasm`, `web` | The WebAssembly build, and the TypeScript UI |
+| `skills` | The two bundled agent skills |
 
-- AI がコードや設計を書く時代、非エンジニアにとって一番怖いのは「そもそも設計が自分の意図とズレていること」や「気づかない抜け道があること」。
-- 形式検証（Lean や Anthropic の [Rattle](https://github.com/anthropics/rattle)）の仕様は専門の記法で書かれており、普通の人には読めない。
-- Trustle は、**人が書式を一切覚えなくてよい**形を採る。AI が 1 画面分の説明書（`trustle spec`）を見て設計を書き、Trustle の全通りチェックが「具体的な抜け道手順」を返して AI が自分で直したあと、人がブラウザの図・クリックお試し・日本語訳で納得する。
+## License
 
-## 構成の特徴
-
-- **AI ファーストの全操作面**：CLI（JSON 出力＋修正ヒント付きエラー）・HTTP API・MCP（学ぶ / 組み立てる / 確かめる / 試す）・同梱スキル（`trustle` / `trustle-init`）をすべて AI が扱いやすい形に統一。
-- **1 本の実行ファイルに集約**：Rust 単一バイナリの中に、設計チェッカー・変換器・HTTP API・MCP・ブラウザ確認画面（TypeScript を埋め込み）をすべて入れる。
-- **Rattle はワーカー分離**：普段の抜け道チェックと確認画面は Rust（Mac / Linux / ブラウザ）で即座に動き、本物の Rattle（x86-64 Linux 専用）による証明が必要なときだけ別ワーカー（Linux / Docker / VPS）へ逃がす。
+[MIT](LICENSE)
