@@ -1,0 +1,49 @@
+name: Bug report / 不具合の報告
+description: Tell us what went wrong and how to reproduce it. / 現象と再現手順を教えてください。
+body:
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior / 期待した動きと実際の現象
+      description: |
+        What did you expect? What happened instead? Remove private details from logs and screenshots.
+        何を期待し、実際には何が起きましたか？ ログやスクリーンショットからは非公開の情報を取り除いてください。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 再現手順
+      description: List the commands or actions in order. / 実行したコマンドや画面上の操作を順番に書いてください。
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Minimal .trustle example / 最小の .trustle 例
+      description: |
+        If possible, paste the smallest example you can share publicly. Share links include the entire design.
+        可能なら、公開できる範囲で再現に必要な部分だけを貼ってください。共有リンクには設計の全文が入ります。
+      render: text
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: Trustle version / Trustle のバージョン
+      description: 'Paste the output of `trustle --version` if available. / CLI を使える場合は `trustle --version` の出力を貼ってください。'
+    validations:
+      required: false
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and architecture / OS・バージョン・CPU アーキテクチャ
+      placeholder: macOS 15 (arm64), Ubuntu 24.04 (x86_64)
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and version, if applicable / ブラウザ名とバージョン（使用した場合）
+    validations:
+      required: false

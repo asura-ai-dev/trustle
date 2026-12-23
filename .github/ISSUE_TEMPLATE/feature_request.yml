@@ -1,0 +1,24 @@
+name: Feature request / 機能の要望
+description: Tell us what would make Trustle more useful. / Trustle でできるようになると嬉しいことを教えてください。
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and context / 困っていること・背景
+      description: What are you trying to do? Where do you get stuck? / 何をしようとして、どこで困っていますか？
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired outcome / こうなると嬉しい
+      description: What would you like to be able to do? / 何ができるようになると助かりますか？
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Additional context / 補足
+      description: Share a workaround or a public example if you have one. / 今の回避策や公開できる例があれば教えてください。
+    validations:
+      required: false
