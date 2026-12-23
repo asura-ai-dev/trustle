@@ -151,6 +151,8 @@ struct Version {
     source_hash: String,
     ir_hash: String,
     snapshot: String,
+    #[serde(default)]
+    preview: Option<html::Preview>,
     check: Value,
     summary_ja: Vec<String>,
     note: Option<String>,
@@ -443,6 +445,7 @@ fn update_version(
             v,
             at: now(),
             source_hash: w.source_hash.clone(),
+            preview: Some(html::Preview::new(m, ir.clone())),
             ir_hash: ir,
             snapshot,
             check,
@@ -816,6 +819,12 @@ fn run_locked(root: &Path, base: &Path, ledger: &Path, opts: &mut Options) -> Re
         if !opts.status {
             directory(&dir)?;
             directory(&dir.join("versions"))?;
+            // Backfill pre-cache histories once, using validated snapshots.
+            for v in &mut s.versions {
+                if !v.preview.as_ref().is_some_and(|p| p.valid_for(v)) {
+                    v.preview = Some(html::Preview::new(&model(&dir, v)?, v.ir_hash.clone()));
+                }
+            }
             batch.json(path, &s)?;
         }
         states.push(s);
@@ -928,6 +937,67 @@ pub fn log(root: &Path, cli: &str, status: &str, message: &str) {
 mod tests {
     use super::*;
     use trustle_check::{BUGGY, LOGIN};
+    #[test]
+    fn small_hook_reuses_large_version_previews() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let large = root.join("large.trustle");
+        let small = root.join("small.trustle");
+        fs::write(&small, LOGIN).unwrap();
+        // Five independent counters with eight values each = 32,768 positions.
+        for version in 1..=3 {
+            let mut src =
+                format!(r#"model big "大規模{version}" states {{ a "開始" }} initial a "#);
+            for i in 0..5 {
+                src.push_str(&format!(r#"var x{i}: int(0..7) = 0 "値{i}" "#));
+            }
+            for i in 0..5 {
+                src.push_str(&format!(
+                    r#"on step{i} "進む" from a when x{i} < 7 -> a do x{i} = x{i} + 1 "#
+                ));
+            }
+            src.push_str(r#"invariant limit "上限": x0 <= 7"#);
+            fs::write(&large, src).unwrap();
+            run(
+                root,
+                Options {
+                    init: version == 1,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let path = root.join(DIR).join("large/state.json");
+        let state: State = read(&path).unwrap();
+        assert_eq!(state.versions.len(), 3);
+        for v in &state.versions {
+            assert_eq!(v.check["states_checked"], 32768);
+            assert!(v.preview.as_ref().unwrap().valid_for(v));
+        }
+        // A fast machine could meet the deadline even after a cache regression.
+        // Count actual preview generations as well as measuring elapsed time.
+        html::PREVIEWS_BUILT.set(0);
+        fs::write(small, LOGIN.replace("未ログイン", "ログイン前")).unwrap();
+        let start = Instant::now();
+        let budget = Duration::from_millis(800);
+        let result = run(
+            root,
+            Options {
+                hook: Some("git"),
+                deadline: Some(start + budget),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let elapsed = start.elapsed();
+        eprintln!("small hook with 3 cached versions: {elapsed:?}");
+        assert!(elapsed < budget);
+        assert_eq!(html::PREVIEWS_BUILT.get(), 1);
+        let row = &result["data"]["designs"][1];
+        assert_eq!(row["working"], "clean");
+        assert_eq!(row["version"], 2);
+    }
+
     #[test]
     fn next_hook_checks_unchanged_pending_source() {
         let tmp = tempfile::tempdir().unwrap();

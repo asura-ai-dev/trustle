@@ -1,3 +1,5 @@
+mod paths;
+pub use paths::representative_paths;
 mod engine;
 mod format;
 pub use format::{format_design, API_LIMITS, SOURCE_LIMIT};

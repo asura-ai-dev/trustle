@@ -1,3 +1,5 @@
+import { esc } from "./escape";
+export { esc };
 import { grid } from "./grid";
 import type { Difference } from "./options";
 import dagre from "@dagrejs/dagre";
@@ -47,12 +49,6 @@ export type Step = {
   enabled?: { label: string; event: string; transition: number }[];
   violations?: string[];
 };
-export const esc = (s: string) =>
-  s
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
 const clip = (s: string, n: number) =>
   s.length > n ? s.slice(0, n - 1) + "…" : s;
 

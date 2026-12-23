@@ -7,7 +7,7 @@ const row = (slot: number) => Math.floor(slot / 3);
 // Place hubs first. For up to nine states, search a bounded 3-column grid,
 // pruning as soon as a partial arrangement costs more than the best one.
 // Beyond that use declaration order, folding each row back on itself.
-function arrange(count: number, links: number[][], initial: number) {
+export function arrange(count: number, links: number[][], initial: number, editorial = false) {
   const rows = Math.ceil(count / 3);
   let best = Array.from({ length: count }, (_, i) =>
     row(i) % 2 ? i + 2 - 2 * col(i) : i,
@@ -33,12 +33,12 @@ function arrange(count: number, links: number[][], initial: number) {
     const id = order[depth];
     for (let s = 0; s < 3 * rows; s++) {
       if (used & (1 << s)) continue;
-      let score = cost + (id === initial ? s * 0.02 : 0);
+      let score = cost + (id === initial ? s * (editorial ? 12 : 0.02) : 0);
       const occupied = [];
       for (const other of neighbors[id]) {
         const t = slots[other];
         if (other === id) {
-          if (row(s) !== 0) score += 10;
+          if (row(s) !== 0 && (!editorial || row(s) !== rows - 1)) score += 10;
           continue;
         }
         if (t < 0) continue;
@@ -51,7 +51,7 @@ function arrange(count: number, links: number[][], initial: number) {
         occupied.push(mid);
         if (dx <= 1 && dy <= 1) score += dx + dy;
         else if (dx === 0 && col(s) !== 1) score += 6;
-        else if (dy === 0 && row(s) === rows - 1) score += 5;
+        else if (dy === 0 && (row(s) === rows - 1 || (editorial && !row(s)))) score += 5;
         else score += 24;
       }
       if (score < lowest) {
