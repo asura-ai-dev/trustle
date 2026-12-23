@@ -7,6 +7,18 @@ const MAX_MOVES: usize = 24;
 /// Shortest witnesses for distinct goals, then other endings and returns.
 /// Indices, unlike event names, identify the exact enabled branch.
 pub fn representative_paths(m: &SpecIr) -> Vec<(String, Vec<usize>)> {
+    localized_paths(m)
+        .into_iter()
+        .map(|(ja, _, edges)| (ja, edges))
+        .collect()
+}
+
+/// Both labels refer to the same witness. Only generated names are translated.
+pub fn localized_paths(m: &SpecIr) -> Vec<(String, String, Vec<usize>)> {
+    let destination = |id: &str| {
+        let label = m.state_label(id);
+        (format!("{label}まで"), format!("To {label}"))
+    };
     let mut nodes = vec![Node {
         pos: Position::new(m),
         prev: None,
@@ -31,7 +43,7 @@ pub fn representative_paths(m: &SpecIr) -> Vec<(String, Vec<usize>)> {
         }
         if depth > 0 {
             if let Some(label) = goal {
-                routes.push((label.clone(), i, None));
+                routes.push(((label.clone(), label.clone()), i, None));
                 if routes.len() == 3 {
                     break;
                 }
@@ -39,7 +51,7 @@ pub fn representative_paths(m: &SpecIr) -> Vec<(String, Vec<usize>)> {
                 && m.states.iter().any(|s| s.terminal && s.id == pos.state)
                 && endings.insert(pos.state.clone())
             {
-                terminals.push((format!("{}まで", m.state_label(&pos.state)), i, None));
+                terminals.push((destination(&pos.state), i, None));
             }
         }
         if depth < MAX_MOVES && nodes.len() < MAX_POSITIONS {
@@ -48,7 +60,7 @@ pub fn representative_paths(m: &SpecIr) -> Vec<(String, Vec<usize>)> {
                 if seen.contains(&next) {
                     // Keep a closing edge even though we never enqueue a position twice.
                     if returns.len() < 3 && !returns.iter().any(|&(_, _, edge)| edge == Some(idx)) {
-                        returns.push((t.label.clone(), i, Some(idx)));
+                        returns.push(((t.label.clone(), t.label.clone()), i, Some(idx)));
                     }
                 } else {
                     seen.insert(next.clone());
@@ -69,23 +81,19 @@ pub fn representative_paths(m: &SpecIr) -> Vec<(String, Vec<usize>)> {
     routes.extend(returns);
     if routes.is_empty() && nodes.len() > 1 {
         let end = nodes.len() - 1;
-        routes.push((
-            format!("{}まで", m.state_label(&nodes[end].pos.state)),
-            end,
-            None,
-        ));
+        routes.push((destination(&nodes[end].pos.state), end, None));
     }
     routes
         .into_iter()
         .take(3)
-        .map(|(label, mut i, last)| {
+        .map(|((ja, en), mut i, last)| {
             let mut path: Vec<_> = last.into_iter().collect();
             while let Some((prev, idx)) = nodes[i].prev {
                 path.push(idx);
                 i = prev;
             }
             path.reverse();
-            (label, path)
+            (ja, en, path)
         })
         .collect()
 }

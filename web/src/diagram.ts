@@ -1,3 +1,5 @@
+import { stateLabel } from "./state-label";
+import { t as tr } from "./i18n";
 import { esc } from "./escape";
 export { esc };
 import { grid } from "./grid";
@@ -31,6 +33,7 @@ export type Model = {
     span: Span;
   }[];
   vars: (Named & {
+    init: boolean | number;
     kind: "int" | "bool";
     min: number | null;
     max: number | null;
@@ -54,10 +57,10 @@ const clip = (s: string, n: number) =>
 
 const words =
   typeof Intl.Segmenter === "function"
-    ? new Intl.Segmenter("ja", { granularity: "word" })
+    ? new Intl.Segmenter(document.documentElement.lang, { granularity: "word" })
     : undefined;
 
-function wrapLabel(text: string, limit: number) {
+function wrapLabel(text: string, limit: number, flexible = false) {
   const lines: string[] = [];
   while (text.length > limit) {
     // Keep enough room on subsequent lines without splitting words
@@ -80,7 +83,12 @@ function wrapLabel(text: string, limit: number) {
       boundary = end;
       if (/[をでにがのはへと]$|して$/.test(text.slice(0, end))) particle = end;
     }
-    const cut = particle || boundary || limit;
+    // Latin labels read better on one extra line than split mid-word.
+    const space = /^[ -~①-⑳]+$/.test(text) ? text.lastIndexOf(" ", limit) : -1;
+    const cut =
+      space > 0 && (flexible || space >= min)
+        ? space
+        : particle || boundary || limit;
     lines.push(text.slice(0, cut).trim());
     text = text.slice(cut).trimStart();
   }
@@ -149,7 +157,9 @@ export function diagram(
       );
     const number =
       order.length > 4 ? order[0] + "…" + order.at(-1) : order.join("");
-    const label = (number ? number + " " : "") + clip(t.label, 18);
+    const label =
+      (number ? number + " " : "") +
+      clip(t.label, /^[ -~]+$/.test(t.label) ? 30 : 18);
     g.setEdge(
       key(t.from),
       key(t.to),
@@ -181,7 +191,11 @@ export function diagram(
     new Set(routes).size === routes.length &&
     !routes.includes(4) &&
     !routes.includes(8) &&
-    m.states.every((s) => s.label.length <= 6);
+    m.states.every(
+      (s) =>
+        s.label.length <= 6 ||
+        (/^[ -~]+$/.test(s.label) && s.label.length <= 11),
+    );
   const small = diagramViewport.matches;
   const layout = ids.length >= 4 ? grid(m, small, edgeCount) : undefined;
   const keyRows: string[] = [],
@@ -205,7 +219,8 @@ export function diagram(
       const gap = split > 0 ? 14 : 0;
       const first = m.transitions[indices[0]].label.split("（")[0];
       const shared =
-        !gap && indices.length > 1 &&
+        !gap &&
+        indices.length > 1 &&
         first &&
         indices.every((i) => m.transitions[i].label.startsWith(first + "（"));
       const rows = indices.map((i, j) => {
@@ -227,7 +242,7 @@ export function diagram(
       if (!small && !vertical) {
         const w = Math.max(...rows.flat().map((line) => line.length)) * 14 + 8;
         backdrops.push(
-          `<rect x="${x - w / 2}" y="${top - 2}" width="${w}" height="${lineCount * 18 + gap + 4}" rx="6" fill="#fafcfe" pointer-events="none"/>`,
+          `<rect x="${x - w / 2}" y="${top - 2}" width="${w}" height="${lineCount * 18 + gap + 4}" rx="6" fill="light-dark(#fafcfe,#18222e)" pointer-events="none"/>`,
         );
       }
       let badge: number | undefined;
@@ -236,13 +251,16 @@ export function diagram(
           .map((i) => {
             const color =
               i >= edgeCount
-                ? "#627389"
+                ? "light-dark(#627389,#b6c6d8)"
                 : blueEdges.has(i)
-                  ? "#2563eb"
+                  ? "light-dark(#2563eb,#8dbdff)"
                   : labels[i].hot
-                    ? "#b42d36"
+                    ? "light-dark(#b42d36,#ff989f)"
                     : "inherit";
-            const separator = gap && i === indices[split] ? ";margin-top:6px;border-top:1px dashed currentColor;padding-top:6px" : "";
+            const separator =
+              gap && i === indices[split]
+                ? ";margin-top:6px;border-top:1px dashed currentColor;padding-top:6px"
+                : "";
             return `<span ${pick("edge", i)} style="color:${color}${separator}">${esc(labels[i].number + " " + m.transitions[i].label)}</span>`;
           })
           .join("");
@@ -259,8 +277,9 @@ export function diagram(
         const edge = g.edge(key(t.from), key(t.to), String(i));
         // Give each branch its own arrow and editing target.
         if (j === split) top += gap;
-        const delta = (j - (indices.length - 1) / 2) * (small ? 6 : 10)
-          + (j < split ? -1 : 1) * (small ? gap / 4 : gap / 2);
+        const delta =
+          (j - (indices.length - 1) / 2) * (small ? 6 : 10) +
+          (j < split ? -1 : 1) * (small ? gap / 4 : gap / 2);
         const across = points[0].y === points[points.length - 1].y;
         const lines = rows[j];
         Object.assign(edge, {
@@ -353,8 +372,8 @@ export function diagram(
       : g.graph());
   const colors = {
     grey: "#8696aa",
-    red: "#ca3c43",
-    blue: "#2563eb",
+    red: "light-dark(#ca3c43,#ff929a)",
+    blue: "light-dark(#2563eb,#8dbdff)",
     ghost: "#b7c3d2",
   };
   const paths: string[] = [],
@@ -385,7 +404,14 @@ export function diagram(
     const limit =
       route === 0 || route === 7 ? 24 : route === 5 || route === 9 ? 11 : 8;
     const lines =
-      branch?.lines ?? (compact ? wrapLabel(label, limit) : [label]);
+      branch?.lines ??
+      (compact
+        ? wrapLabel(
+            label,
+            /^[ -~①-⑳]+$/.test(label) ? Math.floor(limit * 1.75) : limit,
+            true,
+          )
+        : [label]);
     let hitArea = "";
     if (edit && lines.length > 1 && !branch?.vertical) {
       const w = Math.max(...lines.map((line) => line.length)) * 14 + 8;
@@ -394,12 +420,12 @@ export function diagram(
     }
     if (branch?.vertical) {
       tags.push(
-        `<g ${group} ${blue || ghost ? "data-difference" : ""}><text x="${x}" y="${y}" class="edge" style="writing-mode:vertical-rl" fill="${ghost ? "#8998ab" : blue || hot ? color : "#526379"}">${esc(label)}</text></g>`,
+        `<g ${group} ${blue || ghost ? "data-difference" : ""}><text x="${x}" y="${y}" class="edge" style="writing-mode:vertical-rl" fill="${ghost ? "light-dark(#8998ab,#bdcbda)" : blue || hot ? color : "light-dark(#526379,#b6c6d8)"}">${esc(label)}</text></g>`,
       );
       continue;
     }
     tags.push(
-      `<g ${group} ${blue || ghost ? "data-difference" : ""}>${hitArea}<text x="${x}" y="${y + 5}" fill="${ghost ? "#8998ab" : blue || hot ? color : "#526379"}" class="edge" font-weight="${hot ? 700 : 500}"><title>${esc(m.transitions[Number(e.name)].label)}</title>${lines.map((l, i) => `<tspan x="${x}" y="${y + 5 + (i - (lines.length - 1) / 2) * 18}">${esc(l)}</tspan>`).join("")}</text></g>`,
+      `<g ${group} ${blue || ghost ? "data-difference" : ""}>${hitArea}<text x="${x}" y="${y + 5}" fill="${ghost ? "light-dark(#8998ab,#bdcbda)" : blue || hot ? color : "light-dark(#526379,#b6c6d8)"}" class="edge" font-weight="${hot ? 700 : 500}"><title>${esc(m.transitions[Number(e.name)].label)}</title>${lines.map((l, i) => `<tspan x="${x}" y="${y + 5 + (i - (lines.length - 1) / 2) * 18}">${esc(l)}</tspan>`).join("")}</text></g>`,
     );
   }
   const cards = m.states.map((s, i) => {
@@ -411,45 +437,55 @@ export function diagram(
     const detail = !!(s.note || s.files?.length);
     const description =
       [
-        ghost ? "比較相手にのみ存在" : "",
-        s.id === m.initial ? "初期状態" : "",
-        active && !edit ? "現在の状態" : "",
-        s.terminal ? "終了状態" : "",
+        ghost ? tr("比較相手にのみ存在", "Only in the comparison design") : "",
+        s.id === m.initial ? tr("初期状態", "Initial state") : "",
+        active && !edit ? tr("現在の状態", "Current state") : "",
+        s.terminal ? tr("終了状態", "Terminal state") : "",
       ]
         .filter(Boolean)
-        .join("・") || "途中の状態";
+        .join(tr("・", " · ")) || tr("途中の状態", "Intermediate state");
     const tip = `<strong>${esc(s.label)}</strong><small>${description}</small>${s.note ? `<p>${esc(s.note)}</p>` : ""}${(s.files ?? []).map((f) => `<code>${esc(f)}</code>`).join("")}`;
     const h = layout?.h ?? 60;
     const title = layout
       ? s.label.replace(/（[^（）]*）$/, "") || s.label
       : s.label;
     const limit = layout ? (small ? 5 : 10) : 12;
-    const lines = layout
-      ? wrapLabel(clip(title, limit * (small ? 3 : 2)), limit)
-      : [clip(title, limit)];
+    const normal = layout && small ? 14 : 16;
+    const maxRows = layout && small ? 3 : 2;
+    const fitted = stateLabel(title, w - 12, normal, maxRows, 700);
+    const lines =
+      fitted?.lines ??
+      (layout
+        ? wrapLabel(clip(title, limit * maxRows), limit)
+        : [clip(title, limit)]);
     const status = [
       active
-        ? `<tspan fill="#08786e">● ${edit ? "初期" : "現在地"}</tspan>`
+        ? `<tspan fill="light-dark(#08786e,#77d8c9)">● ${edit ? tr("初期", "Initial") : tr("現在地", "Current")}</tspan>`
         : "",
       violation
-        ? '<tspan fill="#b42d36">違反発生</tspan>'
+        ? tr(
+            '<tspan fill="light-dark(#b42d36,#ff989f)">違反発生</tspan>',
+            '<tspan fill="light-dark(#b42d36,#ff989f)">Violation</tspan>',
+          )
         : s.terminal
-          ? "終了"
+          ? tr("終了", "End")
           : "",
     ]
       .filter(Boolean)
       .join("　");
-    const font = layout && small ? 14 : 16;
-    const spacing = lines.length === 3 ? 16 : 20;
+    const font = fitted?.font ?? normal;
+    const stacked = !layout && lines.length > 1;
+    const spacing = lines.length === 3 || stacked ? 16 : 20;
     const baseline =
-      (status ? (layout ? -5 : -3) : 5) - ((lines.length - 1) * spacing) / 2;
-    return `<g tabindex="0" role="group" aria-label="${esc([s.label, description, s.note, ...(s.files ?? [])].filter(Boolean).join("、"))}" data-tip="${esc(tip)}" ${blue || ghost ? "data-difference" : ""} ${ghost ? 'opacity="0.65"' : pick("state", i)} transform="translate(${x} ${y})">
-      <rect x="${-w / 2}" y="${-h / 2}" width="${w}" height="${h}" rx="12" fill="${active ? "#edf8f6" : "#ffffff"}" stroke="${blue ? colors.blue : active ? "#08786e" : "#b7c7d5"}" stroke-width="${active ? 3.5 : blue ? 2.6 : 1.3}" ${ghost ? 'stroke-dasharray="6 5"' : ""}/>
+      (status ? (layout || stacked ? -5 : -3) : 5) -
+      ((lines.length - 1) * spacing) / 2;
+    return `<g tabindex="0" role="group" aria-label="${esc([s.label, description, s.note, ...(s.files ?? [])].filter(Boolean).join(tr("、", ", ")))}" data-tip="${esc(tip)}" ${blue || ghost ? "data-difference" : ""} ${ghost ? 'opacity="0.65"' : pick("state", i)} transform="translate(${x} ${y})">
+      <rect x="${-w / 2}" y="${-h / 2}" width="${w}" height="${h}" rx="12" fill="${active ? "light-dark(#edf8f6,#27403f)" : "light-dark(#ffffff,#1d2936)"}" stroke="${blue ? colors.blue : active ? "light-dark(#08786e,#77d8c9)" : "light-dark(#b7c7d5,#64778c)"}" stroke-width="${active ? 3.5 : blue ? 2.6 : 1.3}" ${ghost ? 'stroke-dasharray="6 5"' : ""}/>
       ${detail ? `<circle cx="${w / 2 - 10}" cy="${-h / 2 + 10}" r="3" fill="${blue ? colors.blue : "#509f99"}"/>` : ""}
-      <text font-size="${font}" font-weight="700" fill="#182f42">${lines.map((l, j) => `<tspan x="0" y="${baseline + j * spacing}">${esc(l)}</tspan>`).join("")}</text>
-      ${status ? `<text y="${layout ? 28 : 17}" font-size="12" fill="#526379" font-weight="600" ${layout && small && status.includes("　") ? 'textLength="72" lengthAdjust="spacingAndGlyphs"' : ""}>${status}</text>` : ""}</g>`;
+      <text font-size="${font}" font-weight="700" fill="light-dark(#182f42,#ecf3fb)">${lines.map((l, j) => `<tspan x="0" y="${baseline + j * spacing}">${esc(l)}</tspan>`).join("")}</text>
+      ${status ? `<text y="${layout ? 28 : 17}" font-size="12" fill="light-dark(#526379,#b6c6d8)" font-weight="600" ${layout && small && status.includes("　") ? 'textLength="72" lengthAdjust="spacingAndGlyphs"' : ""}>${status}</text>` : ""}</g>`;
   });
-  return `<svg role="group" ${layout ? 'class="grid-map"' : ""} aria-label="状態と操作の流れ" viewBox="0 0 ${width} ${height}" style="max-width:${compact ? 620 : width!}px;--diagram-width:${layout ? 0 : comparison ? width! : compact ? 0 : width! * 0.78}px" text-anchor="middle">
+  return `<svg role="group" ${layout ? 'class="grid-map"' : ""} aria-label="${tr("状態と操作の流れ", "States and actions")}" viewBox="0 0 ${width} ${height}" style="max-width:${compact ? 620 : width!}px;--diagram-width:${layout ? 0 : comparison ? width! : compact ? 0 : width! * 0.78}px" text-anchor="middle">
     <defs>${Object.entries(colors)
       .map(
         ([id, color]) =>

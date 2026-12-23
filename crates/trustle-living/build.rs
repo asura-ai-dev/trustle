@@ -16,6 +16,8 @@ fn main() {
     for file in [
         "tsconfig.json",
         "index.html",
+        "locale.js",
+        "../examples/login-lock-buggy.en.trustle",
         "package.json",
         "package-lock.json",
         "vite.config.ts",

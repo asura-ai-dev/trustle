@@ -1,5 +1,5 @@
 mod paths;
-pub use paths::representative_paths;
+pub use paths::{localized_paths, representative_paths};
 mod engine;
 mod format;
 pub use format::{format_design, API_LIMITS, SOURCE_LIMIT};
@@ -23,6 +23,7 @@ pub fn error(code: &str, summary: &str, hint: &str) -> Value {
 pub fn syntax(e: ParseError) -> Value {
     let mut r = error("E001", &e.message, &e.hint_for_ai);
     r["diagnostics"][0]["span"] = json!(e.span);
+    r["diagnostics"][0]["summary_en"] = json!(e.message_en);
     r
 }
 pub fn explanation(m: &SpecIr) -> Value {
@@ -48,8 +49,8 @@ fn trace(m: &SpecIr, nodes: &[Node], mut i: usize) -> Vec<Value> {
     steps.reverse();
     steps
 }
-fn diagnostic(code: &str, span: &Span, msg: String, hint: &str) -> Value {
-    json!({"code":code,"span":span,"severity":if code.starts_with('W'){"warning"}else{"error"},"summary_ja":msg,"hint_for_ai":hint})
+fn diagnostic(code: &str, span: &Span, msg: String, english: String, hint: &str) -> Value {
+    json!({"code":code,"span":span,"severity":if code.starts_with('W'){"warning"}else{"error"},"summary_ja":msg,"summary_en":english,"hint_for_ai":hint})
 }
 pub fn check(m: &SpecIr, max_states: usize, max_depth: usize, strict: bool) -> Value {
     let mut ds = vec![];
@@ -73,6 +74,7 @@ pub fn check(m: &SpecIr, max_states: usize, max_depth: usize, strict: bool) -> V
             "E105",
             &m.states[0].span,
             "守る条件が空です".into(),
+            "No invariants are defined.".into(),
             "invariant で守りたい条件を明示してください",
         ))
     }
@@ -84,6 +86,7 @@ pub fn check(m: &SpecIr, max_states: usize, max_depth: usize, strict: bool) -> V
                 "E104",
                 &r.span,
                 format!("「{}」は常に真になるため、違反を検出できません。", r.label),
+                format!("“{}” is always true and cannot detect violations.", r.label),
                 "禁止したい状態や変数の組み合わせを明示してください",
             );
             d["invariant_id"] = json!(r.id);
@@ -120,6 +123,7 @@ pub fn check(m: &SpecIr, max_states: usize, max_depth: usize, strict: bool) -> V
                     "E101",
                     &r.span,
                     format!("{depth}回の操作で「{}」に反します。", r.label),
+                    format!("Invariant “{}” fails at step {depth}.", r.label),
                     &hint,
                 );
                 d["invariant_id"] = json!(r.id);
@@ -144,6 +148,11 @@ pub fn check(m: &SpecIr, max_states: usize, max_depth: usize, strict: bool) -> V
                         "「{}」で「{}」の行き先が複数あります",
                         m.state_label(&p.state),
                         t.label
+                    ),
+                    format!(
+                        "“{}” has multiple possible outcomes in “{}”.",
+                        t.label,
+                        m.state_label(&p.state)
                     ),
                     "同じイベントの when が同時に成立しないようにしてください",
                 ))
@@ -181,6 +190,10 @@ pub fn check(m: &SpecIr, max_states: usize, max_depth: usize, strict: bool) -> V
                     "W202",
                     &s.span,
                     format!("「{}」で操作ができなくなります", s.label),
+                    format!(
+                        "No actions are available in “{}”, which is not marked as terminal.",
+                        s.label
+                    ),
                     "意図した終了なら terminal で宣言し、それ以外は抜け出す遷移を追加してください",
                 ))
             }
@@ -194,6 +207,7 @@ pub fn check(m: &SpecIr, max_states: usize, max_depth: usize, strict: bool) -> V
                     "E103",
                     &r.span,
                     format!("「{}」に到達できません", r.label),
+                    format!("The goal “{}” cannot be reached.", r.label),
                     "遷移を追加するか when を見直してください",
                 );
                 d["reachable_id"] = json!(r.id);
@@ -206,6 +220,7 @@ pub fn check(m: &SpecIr, max_states: usize, max_depth: usize, strict: bool) -> V
                     "W201",
                     &s.span,
                     format!("「{}」には到達しません", s.label),
+                    format!("The state “{}” is unreachable.", s.label),
                     "この状態へ入る遷移を足すか、状態を削除してください",
                 ))
             }
@@ -216,6 +231,7 @@ pub fn check(m: &SpecIr, max_states: usize, max_depth: usize, strict: bool) -> V
                     "W204",
                     &t.span,
                     format!("「{}」は一度も起きません", t.label),
+                    format!("The action “{}” never runs.", t.label),
                     "出発状態と when に矛盾がないか確認してください",
                 ))
             }
@@ -340,3 +356,63 @@ pub fn evaluate(m: &SpecIr, action: &str, q: &Value) -> Value {
 
 mod options;
 pub use options::{diff, evaluate_options, options_request, published_diff, suggest};
+
+#[test]
+fn syntax_keeps_japanese_and_reports_the_cause_in_english() {
+    for (src, ja, en) in [
+        ("model", "識別子が必要です", "Expected an identifier"),
+        (
+            "model m \"M\"",
+            "「states」が必要です",
+            "Expected \"states\"",
+        ),
+        (
+            "model m \"M\" states { a \"A\" } initial nope",
+            "未定義の状態「nope」",
+            "Undefined state \"nope\"",
+        ),
+        (
+            "model m \"M\" states { a \"A\" } initial a invariant i \"I\": nope",
+            "未定義の変数「nope」",
+            "Undefined variable \"nope\"",
+        ),
+        (
+            "model m \"M\" states { a \"A\" } initial a invariant i \"I\": 1",
+            "式の型が違います。Bool が必要です",
+            "Expected Bool, found Int",
+        ),
+        (
+            "model m \"M\" states { a \"A\" } initial a invariant i \"I\": true + 1",
+            "演算子と左右の型が合いません",
+            "Operator \"+\" cannot combine Bool and Int",
+        ),
+    ] {
+        let report = syntax(parse(src).unwrap_err());
+        let d = &report["diagnostics"][0];
+        assert_eq!(d["code"], "E001");
+        assert_eq!(d["summary_ja"], ja);
+        assert_eq!(d["summary_en"], en);
+        assert_eq!(d["span"]["line"], 1);
+    }
+}
+
+#[test]
+fn replay_prefix_restores_actions_for_the_current_step() {
+    let model = parse(BUGGY).unwrap();
+    let report = check(&model, LIMIT, DEPTH, false);
+    let trace = report["diagnostics"][0]["trace"].as_array().unwrap();
+    let mut events = Vec::new();
+    for (i, step) in trace.iter().enumerate().take(trace.len() - 1) {
+        let sim = simulate(&model, &events);
+        let current = &sim["data"]["steps"][i];
+        assert_eq!(current["state"], step["state"]);
+        assert_eq!(current["vars"], step["vars"]);
+        let next = &trace[i + 1]["transition"];
+        assert!(current["enabled"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|action| action["transition"] == *next));
+        events.push(format!("@{next}"));
+    }
+}

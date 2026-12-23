@@ -19,9 +19,10 @@ enum Fields {
 }
 
 fn apply_fields(m: &mut SpecIr, fields: Fields) -> Result<(), Value> {
-    let field = |name: &str, text: &str, kind| {
+    let field = |name: &str, english: &str, text: &str, kind| {
         parse_expression(m, text, kind).map_err(|mut e| {
             e.message = format!("{}の式を確認してください。{}", name, e.message);
+            e.message_en = format!("Check the expression for {english}. {}", e.message_en);
             syntax(e)
         })
     };
@@ -34,14 +35,14 @@ fn apply_fields(m: &mut SpecIr, fields: Fields) -> Result<(), Value> {
             let guard = if guard.trim().is_empty() {
                 None
             } else {
-                Some(field("発動条件", &guard, Kind::Bool)?)
+                Some(field("発動条件", "the guard", &guard, Kind::Bool)?)
             };
             let mut updates = Vec::new();
             for (var, text) in effects {
                 let Some(v) = m.vars.iter().find(|v| v.id == var) else {
                     return Err(config("更新する変数がありません"));
                 };
-                let expr = field(&v.label, &text, v.kind)?;
+                let expr = field(&v.label, &v.label, &text, v.kind)?;
                 updates.push(Effect { var, expr });
             }
             let t = m
@@ -52,7 +53,7 @@ fn apply_fields(m: &mut SpecIr, fields: Fields) -> Result<(), Value> {
             t.effects = updates;
         }
         Fields::Invariant { invariant, expr } => {
-            let expr = field("守る約束", &expr, Kind::Bool)?;
+            let expr = field("守る約束", "the invariant", &expr, Kind::Bool)?;
             m.invariants
                 .get_mut(invariant)
                 .ok_or_else(|| config("約束がありません"))?
@@ -113,11 +114,13 @@ pub fn format_design(q: &Value) -> Value {
         Err(e) => return syntax(e),
     };
     if without_spans(&m) != without_spans(&parsed) {
-        return error(
+        let mut r = error(
             "E001",
             "識別子または式が不正です",
             "ID と式の構造を確認してください",
         );
+        r["diagnostics"][0]["summary_en"] = json!("Invalid identifier or expression structure");
+        return r;
     }
     let mut r = evaluate(&parsed, "check", q);
     if r["data"]["ir"].is_object() {

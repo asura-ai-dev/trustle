@@ -1,3 +1,4 @@
+import { t as tr, count } from "./i18n";
 import { esc, type Expr, type Model, type Selection } from "./diagram";
 
 const tokens: Record<string, string> = {
@@ -33,18 +34,18 @@ function options(items: Model["states"] | Model["vars"], selected?: string) {
 const label = (name: string, value: string) =>
   `<label>${name}<input name="label" required value="${esc(value)}"></label>`;
 function reference(m: Model) {
-  return `<details><summary>式で使える名前と書き方</summary>
+  return `<details><summary>${tr(`式で使える名前と書き方`, `Expression reference`)}</summary>
     ${[...m.states, ...m.vars].map((s) => `<div>${esc(s.label)}　<code>${esc(s.id)}</code></div>`).join("")}
-    <p>現在の状態は <code>state == ${esc(m.initial)}</code> のように書きます。等しいときは ==、違うときは !=、かつは &amp;&amp;、またはは ||、ならばは =&gt; です。</p></details>`;
+    <p>${tr(`現在の状態は `, `Check the current state with `)}<code>state == ${esc(m.initial)}</code>${tr(" のように書きます。等しいときは ==、違うときは !=、かつは &amp;&amp;、またはは ||、ならばは =&gt; です。", ". Use == for equality, != for inequality, &amp;&amp; for AND, || for OR and =&gt; for implication.")}</p></details>`;
 }
 function template(m: Model) {
   if (!m.vars.length) return "";
-  return `<details id="simple"><summary>かんたんに式を作る</summary>
-    <label>約束の形<select id="pattern"><option>この状態のとき、変数がこの値になる</option><option>変数がこの値のとき、この状態にならない</option></select></label>
-    <label>状態<select id="rule-state">${options(m.states)}</select></label>
-    <label>変数<select id="rule-var">${options(m.vars)}</select></label>
-    <label>値<span id="rule-value"></span></label>
-    <button type="button" id="compose">式に入れる</button>
+  return `<details id="simple"><summary>${tr(`かんたんに式を作る`, `Build an expression`)}</summary>
+    <label>${tr(`約束の形`, `Pattern`)}<select id="pattern"><option>${tr(`この状態のとき、変数がこの値になる`, `In this state, the variable must equal this value`)}</option><option>${tr(`変数がこの値のとき、この状態にならない`, `With this value, the state must be different`)}</option></select></label>
+    <label>${tr("状態", "State")}<select id="rule-state">${options(m.states)}</select></label>
+    <label>${tr("変数", "Variable")}<select id="rule-var">${options(m.vars)}</select></label>
+    <label>${tr("値", "Value")}<span id="rule-value"></span></label>
+    <button type="button" id="compose">${tr(`式に入れる`, `Insert expression`)}</button>
   </details>`;
 }
 export function bindTemplate(m: Model) {
@@ -54,7 +55,10 @@ export function bindTemplate(m: Model) {
     const v = m.vars[variable!.selectedIndex];
     document.querySelector("#rule-value")!.innerHTML =
       v.kind === "bool"
-        ? '<select id="value"><option value="true">はい</option><option value="false">いいえ</option></select>'
+        ? tr(
+            '<select id="value"><option value="true">はい</option><option value="false">いいえ</option></select>',
+            '<select id="value"><option value="true">Yes</option><option value="false">No</option></select>',
+          )
         : `<input id="value" type="number" min="${v.min}" max="${v.max}" value="${v.min}">`;
   }
   variable.onchange = values;
@@ -82,48 +86,48 @@ function fields(m: Model, { kind, index }: Selection) {
     const related = m.transitions.filter(
       (t) => t.from === s.id || t.to === s.id,
     ).length;
-    return `${label("状態名", s.label)}
-      <label><input type="checkbox" name="initial" ${initial ? "checked disabled" : ""}>初期状態にする</label>
-      <label><input type="checkbox" name="terminal" ${s.terminal ? "checked" : ""} ${outgoing ? "disabled" : ""}>終了状態にする</label>
-      ${outgoing ? "<small>終了にするには、先にこの状態から出る矢印を削除・移動してください。</small>" : ""}
-      <button>変更を反映</button>
-      <button type="button" id="remove" ${initial ? "disabled" : ""}>この状態を削除</button>
-      <small>${initial ? "削除するには、別の状態を初期状態にしてください。" : `つながっている矢印も一緒に削除します（${related}件）。`}</small>`;
+    return `${label(tr("状態名", "State name"), s.label)}
+      <label><input type="checkbox" name="initial" ${initial ? "checked disabled" : ""}>${tr(`初期状態にする`, `Initial state`)}</label>
+      <label><input type="checkbox" name="terminal" ${s.terminal ? "checked" : ""} ${outgoing ? "disabled" : ""}>${tr(`終了状態にする`, `Terminal state`)}</label>
+      ${outgoing ? tr("<small>終了にするには、先にこの状態から出る矢印を削除・移動してください。</small>", "<small>Move or delete outgoing arrows before marking this state as terminal.</small>") : ""}
+      <button>${tr("変更を反映", "Apply changes")}</button>
+      <button type="button" id="remove" ${initial ? "disabled" : ""}>${tr(`この状態を削除`, `Delete state`)}</button>
+      <small>${initial ? tr("削除するには、別の状態を初期状態にしてください。", "Choose another initial state before deleting this one.") : tr(`つながっている矢印も一緒に削除します（${related}件）。`, `This will also delete ${count(related, "connected arrow")}.`)}</small>`;
   }
   if (kind === "edge") {
     const t = m.transitions[index];
-    return `${label("操作名", t.label)}
-      <label>出発元<select name="from">${options(
+    return `${label(tr("操作名", "Action name"), t.label)}
+      <label>${tr(`出発元`, `From`)}<select name="from">${options(
         m.states.filter((s) => !s.terminal),
         t.from,
       )}</select></label>
-      <label>行き先<select name="to">${options(m.states, t.to)}</select></label>
-      <label>発動条件（when）<input name="guard" value="${esc(expression(t.guard))}" placeholder="空欄ならいつでも"></label>
-      ${m.vars.length ? "<strong>変数の変化（do）</strong>" : ""}
-      ${m.vars.map((v, i) => `<label>${esc(v.label)}（${esc(v.id)}）<input name="effect${i}" placeholder="空欄なら変えない" value="${esc(expression(t.effects.find((a) => a.var === v.id)?.expr))}"></label>`).join("")}
+      <label>${tr(`行き先`, `To`)}<select name="to">${options(m.states, t.to)}</select></label>
+      <label>${tr(`発動条件（when）`, `Guard (when)`)}<input name="guard" value="${esc(expression(t.guard))}" placeholder="${tr("空欄ならいつでも", "Blank means always")}"></label>
+      ${m.vars.length ? tr("<strong>変数の変化（do）</strong>", "<strong>Variable updates (do)</strong>") : ""}
+      ${m.vars.map((v, i) => `<label>${esc(v.label)}${tr("（", " (")}${esc(v.id)}${tr("）", ")")}<input name="effect${i}" placeholder="${tr("空欄なら変えない", "Leave blank to keep the value")}" value="${esc(expression(t.effects.find((a) => a.var === v.id)?.expr))}"></label>`).join("")}
       ${reference(m)}
-      <button>変更を反映</button>
-      <button type="button" id="remove">この操作を削除</button>`;
+      <button>${tr("変更を反映", "Apply changes")}</button>
+      <button type="button" id="remove">${tr(`この操作を削除`, `Delete action`)}</button>`;
   }
   const rule = m.invariants[index];
-  return `${label("約束の名前", rule?.label ?? "新しい約束")}
+  return `${label(tr("約束の名前", "Invariant name"), rule?.label ?? tr("新しい約束", "New invariant"))}
     ${template(m)}
-    <label>守る約束の式（invariant）<input name="expr" required value="${esc(expression(rule?.expr))}"></label>
+    <label>${tr(`守る約束の式（invariant）`, `Invariant expression`)}<input name="expr" required value="${esc(expression(rule?.expr))}"></label>
     ${reference(m)}
-    <button>${rule ? "変更を反映" : "約束を追加"}</button>`;
+    <button>${rule ? tr("変更を反映", "Apply changes") : tr("約束を追加", "Add invariant")}</button>`;
 }
 export function panel(m: Model, selection?: Selection) {
   const name = (id: string) => esc(m.states.find((s) => s.id === id)!.label);
-  return `<h2>図を編集する ${selection ? '<button id="deselect">一覧へ</button>' : ""}</h2>
+  return `<h2>${tr(`図を編集する`, `Edit diagram`)} ${selection ? tr('<button id="deselect">一覧へ</button>', '<button id="deselect">Back to list</button>') : ""}</h2>
     <p role="alert" id="edit-error"></p>
     ${
       selection
         ? `<form id="fields">${fields(m, selection)}</form>`
         : `
-      <p>図の状態や矢印をクリックして編集できます。</p>
-      <h3>状態</h3><div class="choices">
-      ${m.states.map((s, i) => `<button data-state="${i}">${esc(s.label)}${s.terminal ? "（終了）" : ""}</button>`).join("")}</div>
-      <h3>操作</h3><div class="choices">
+      <p>${tr(`図の状態や矢印をクリックして編集できます。`, `Select a state or arrow in the diagram to edit it.`)}</p>
+      <h3>${tr("状態", "States")}</h3><div class="choices">
+      ${m.states.map((s, i) => `<button data-state="${i}">${esc(s.label)}${s.terminal ? tr("（終了）", " (terminal)") : ""}</button>`).join("")}</div>
+      <h3>${tr("操作", "Actions")}</h3><div class="choices">
       ${m.transitions.map((t, i) => `<button data-edge="${i}">${esc(t.label)}<small>${name(t.from)} → ${name(t.to)}</small></button>`).join("")}</div>`
     }`;
 }

@@ -5,28 +5,10 @@
   <meta name="trustle-ledger" content="/*LIVING_DIGEST*/">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" href="data:,">
-  <title>Trustle 設計手帖 — 育つ設計の正本</title>
-  <script>
-    (function () {
-      try {
-        var params = new URLSearchParams(window.location.search);
-        var urlTheme = params.get("theme");
-        var saved = null;
-        try { saved = window.localStorage.getItem("trustle-living-theme"); } catch (e) {}
-        var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-        var theme = (urlTheme === "dark" || urlTheme === "light")
-          ? urlTheme
-          : (saved === "dark" || saved === "light")
-            ? saved
-            : (prefersDark ? "dark" : "light");
-        document.documentElement.dataset.theme = theme;
-        document.documentElement.style.colorScheme = theme;
-      } catch (e) {
-        document.documentElement.dataset.theme = "light";
-      }
-    })();
-  </script>
+  <title>Trustle</title>
+  <script>/*LOCALE*/</script>
 <style>
+  html:not(.ready) body { visibility: hidden; }
   /* ========================================================================
      1. Design Tokens (Trustle Living UI — Final Craft Editorial × Rattle)
      ======================================================================== */
@@ -1027,7 +1009,7 @@
     .diagram-svg.is-flowing .edge-path { transition-duration: 260ms !important; }
   }
   .brand { max-width: 100%; }
-  .brand-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .brand-title { flex-shrink: 0; max-width:100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .brand-repo { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .attention { color: var(--warn); white-space: nowrap; }
   .flow-route { white-space: normal; text-align: left; }
@@ -1041,6 +1023,16 @@
     .flow-step { padding-inline: 4px; }
     .flow-play { min-width: 96px; padding-inline: 8px; }
   }
+  .preferences { display: flex; gap: 6px; }
+  html:lang(en) details.ed-fold summary::after { content: "Open"; }
+  html:lang(en) details.ed-fold[open] summary::after { content: "Close"; }
+  @media (max-width: 720px) {
+    .topbar { display:grid; grid-template-columns: minmax(0,1fr) auto; row-gap:2px; align-items:center; }
+    .topbar-left { display:contents; }
+    .global-status { grid-row:2; grid-column:1/-1; }
+    .preferences .theme-toggle { padding-inline:9px; }
+    html:lang(en) .flow-step { padding-inline:5px; }
+  }
 </style>
 </head>
 <body>
@@ -1052,14 +1044,17 @@
         <span class="brand-title">Trustle 設計手帖</span>
         <span class="brand-repo" id="repo"></span>
       </div>
-      <div class="global-status" aria-label="全体の安全状態">
+      <div class="global-status" data-aria-ja="全体の安全状態" data-aria-en="Overall status">
       </div>
     </div>
-    <button type="button" class="theme-toggle" id="themeBtn" aria-label="配色を切り替え">ダーク</button>
+    <div class="preferences">
+      <button type="button" class="theme-toggle" id="themeBtn"></button>
+      <button type="button" class="theme-toggle" id="langBtn"></button>
+    </div>
   </header>
 
   <!-- Top Design Switcher Tabs -->
-  <nav class="design-tabs" id="designTabs" role="tablist" aria-label="収載設計の切替"></nav>
+  <nav class="design-tabs" id="designTabs" role="tablist" data-aria-ja="収載設計の切替" data-aria-en="Designs"></nav>
 
   <!-- Past Version Notice -->
   <div class="past-notice" id="pastBanner" role="status">
@@ -1067,7 +1062,7 @@
       <span class="dot dot-warn" aria-hidden="true"></span>
       <span id="pastBannerText"></span>
     </span>
-    <button type="button" id="backLatestBtn">最新版へ戻る</button>
+    <button type="button" id="backLatestBtn" data-ja="最新版へ戻る" data-en="Back to latest"></button>
   </div>
 
   <!-- Active Design Content -->
@@ -1078,7 +1073,7 @@
         <div class="chapter-meta" id="designMeta"></div>
       </div>
       <div class="chapter-actions">
-        <select class="ver-picker" id="versionSelect" aria-label="版を選ぶ"></select>
+        <select class="ver-picker" id="versionSelect" data-aria-ja="版を選ぶ" data-aria-en="Select version"></select>
         <label class="diff-check" id="diffToggleWrap">
           <input type="checkbox" id="diffToggle">
           <span id="diffLabel">前回との違いを重ねる</span>
@@ -1090,19 +1085,19 @@
     <figure class="figure-plate">
       <div class="plate-head">
         <span class="plate-caption" id="plateTitle">状態の移り変わり</span>
-        <span class="flow-only flow-routes" id="flowRoutes" role="group" aria-label="再生する道筋"></span>
+        <span class="flow-only flow-routes" id="flowRoutes" role="group" data-aria-ja="再生する道筋" data-aria-en="Flow paths"></span>
         <span class="highlight-status" id="highlightStatus" aria-live="polite">
           <span id="highlightStatusText"></span>
-          <button type="button" class="highlight-clear" id="highlightClearBtn">解除</button>
+          <button type="button" class="highlight-clear" id="highlightClearBtn" data-ja="解除" data-en="Clear"></button>
         </span>
-        <span id="plateHint">箱に触れると関係ファイルを表示</span>
-        <span class="flow-controls" role="group" aria-label="流れの再生">
-          <button type="button" class="flow-only flow-step flow-exit" id="flowExitBtn" aria-label="再生を終了して元の図に戻す">終了</button>
-          <button type="button" class="flow-only flow-step" id="flowPrevBtn" aria-label="1 歩戻る">
-            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 1.5h1.8v9H1zM11 1.5v9L4 6z"/></svg>戻る
+        <span id="plateHint" data-ja="箱に触れると関係ファイルを表示" data-en="Select a state to see related files"></span>
+        <span class="flow-controls" role="group" data-aria-ja="流れの再生" data-aria-en="Playback controls">
+          <button type="button" class="flow-only flow-step flow-exit" id="flowExitBtn" data-aria-ja="再生を終了して元の図に戻す" data-aria-en="Close playback and return to the diagram" data-ja="終了" data-en="Close"></button>
+          <button type="button" class="flow-only flow-step" id="flowPrevBtn" data-aria-ja="1 歩戻る" data-aria-en="Step back">
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 1.5h1.8v9H1zM11 1.5v9L4 6z"/></svg><span data-ja="戻る" data-en="Back"></span>
           </button>
-          <button type="button" class="flow-only flow-step" id="flowNextBtn" aria-label="1 歩進む">
-            進む<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M9.2 1.5H11v9H9.2zM1 1.5v9L8 6z"/></svg>
+          <button type="button" class="flow-only flow-step" id="flowNextBtn" data-aria-ja="1 歩進む" data-aria-en="Step forward">
+            <span data-ja="進む" data-en="Next"></span><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M9.2 1.5H11v9H9.2zM1 1.5v9L8 6z"/></svg>
           </button>
           <button type="button" class="flow-play" id="flowPlayBtn">
             <svg class="icon-play" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 .8v10.4L11.2 6z"/></svg>
@@ -1125,9 +1120,9 @@
     </aside>
 
     <!-- Interactive Promises List -->
-    <section class="articles-section" aria-label="この設計で守る約束">
+    <section class="articles-section" data-aria-ja="この設計で守る約束" data-aria-en="Invariants">
       <h2 class="articles-heading">
-        <span>この設計で守る約束</span>
+        <span data-ja="この設計で守る約束" data-en="Invariants"></span>
         <small id="promiseCount"></small>
       </h2>
       <ol class="article-list" id="promiseList"></ol>
@@ -1136,18 +1131,18 @@
     <!-- Quiet Folds -->
     <div class="colophon-folds">
       <details class="ed-fold">
-        <summary>確かめた範囲と到達できるゴール</summary>
+        <summary data-ja="確かめた範囲と到達できるゴール" data-en="Verified scope and reachability goals"></summary>
         <div class="ed-fold-body">
-          <strong>確かめた範囲</strong>
+          <strong data-ja="確かめた範囲" data-en="Verified scope"></strong>
           <ul id="verifiedList"></ul>
-          <strong>未確認の範囲</strong>
+          <strong data-ja="未確認の範囲" data-en="Not verified"></strong>
           <ul id="unverifiedList"></ul>
-          <strong>到達目標</strong>
+          <strong data-ja="到達目標" data-en="Reachability goals"></strong>
           <ul id="reachableList"></ul>
         </div>
       </details>
       <details class="ed-fold">
-        <summary>育ってきた記録（版履歴）</summary>
+        <summary data-ja="育ってきた記録（版履歴）" data-en="Version history"></summary>
         <div class="ed-fold-body" id="historyList"></div>
       </details>
     </div>

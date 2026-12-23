@@ -1,13 +1,16 @@
+import { t } from "./i18n";
 import { esc } from "./escape";
 
 type Step = {
   node: string;
   label: string;
   action: string;
+  actionEn?: string;
+  noteEn: string;
   note: string;
   via?: number;
 };
-export type Flow = { label: string; steps: Step[] };
+export type Flow = { labelEn: string; label: string; steps: Step[] };
 
 export function playback() {
   const el = (id: string) => document.getElementById(id)!;
@@ -53,7 +56,8 @@ export function playback() {
     if (moving) {
       if (elapsed >= moveMs(trace().getTotalLength())) return go(step, false);
       drawSpark();
-    } else if (elapsed >= restMs(steps()[step].note)) return go(step + 1, true);
+    } else if (elapsed >= restMs(t(steps()[step].note, steps()[step].noteEn)))
+      return go(step + 1, true);
     frame = requestAnimationFrame(tick);
   }
   function go(i: number, animate: boolean) {
@@ -109,12 +113,12 @@ export function playback() {
     if (lit) paintLayer(svg, path, reached);
     el("flowPlayBtn").classList.toggle("is-playing", playing);
     el("flowPlayLabel").textContent = playing
-      ? "一時停止"
+      ? t("一時停止", "Pause")
       : !active
-        ? "流れを再生"
+        ? t("流れを再生", "Play flow")
         : atEnd()
-          ? "もう一度"
-          : "続きを再生";
+          ? t("もう一度", "Replay")
+          : t("続きを再生", "Resume");
     prev.disabled = !active || step === 0;
     next.disabled = !active || atEnd();
     for (const btn of [prev, next])
@@ -130,8 +134,8 @@ export function playback() {
       const s = path[step];
       guide.innerHTML = active
         ? `<span class="flow-count">${step + 1} / ${path.length}</span>
-        <span class="flow-move">${esc(s.action)}<i>${step ? "→" : "·"}</i>${esc(s.label)}</span>
-        <span class="flow-note">${esc(s.note)}</span>`
+        <span class="flow-move">${esc(t(s.action, s.actionEn ?? s.action))}<i>${step ? "→" : "·"}</i>${esc(s.label)}</span>
+        <span class="flow-note">${esc(t(s.note, s.noteEn))}</span>`
         : "";
     }
     if (lit && (playing || stepping)) {
@@ -214,7 +218,7 @@ export function playback() {
         ...flows.map((f, i) => {
           const btn = document.createElement("button");
           btn.className = "flow-route";
-          btn.textContent = f.label;
+          btn.textContent = t(f.label, f.labelEn);
           btn.onclick = () => start(i);
           return btn;
         }),

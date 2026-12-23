@@ -65,6 +65,10 @@ impl Position {
                         "E102",
                         &t.span,
                         format!("「{}」で{}が範囲外の{n}になります", t.label, v.label),
+                        format!(
+                            "“{}” would set {} to {n}, outside its allowed range.",
+                            t.label, v.label
+                        ),
                         &format!(
                             "{} の when で {} を制限するか変数の範囲を見直してください",
                             t.event, a.var

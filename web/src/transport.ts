@@ -1,8 +1,12 @@
+import { t } from "./i18n";
+import englishDemo from "../../examples/login-lock-buggy.en.trustle?raw";
 import demo from "../../examples/login-lock-buggy.trustle?raw";
 import type { Step, Model } from "./diagram";
 import type { OptionSet, Proposal } from "./options";
 export type Diagnostic = {
   code: string;
+  summary_en?: string;
+  span?: { line: number; col: number };
   summary_ja: string;
   severity: string;
   trace?: Step[];
@@ -13,6 +17,7 @@ export type Report = {
   status: string;
   data: {
     source: string;
+    demo?: boolean;
     can_save?: boolean;
     can_select?: boolean;
     selection?: { selected_id: string };
@@ -85,13 +90,23 @@ async function send<T = Report>(action: string, payload: object): Promise<T> {
     body,
   });
   if (!r.ok)
-    throw Error("設計を確認できませんでした。接続を確認してください。");
+    throw Error(
+      t(
+        "設計を確認できませんでした。接続を確認してください。",
+        "Could not check the design. Check your connection.",
+      ),
+    );
   return r.json();
 }
 const shareLimit = 256 * 1024;
 export class ShareTooLarge extends Error {
   constructor() {
-    super("共有できる設計の上限（256 KiB）を超えています。");
+    super(
+      t(
+        "共有できる設計の上限（256 KiB）を超えています。",
+        "The design exceeds the 256 KiB sharing limit.",
+      ),
+    );
   }
 }
 export async function share(source: string) {
@@ -130,8 +145,13 @@ async function unpack(data: string) {
     buffer.subarray(0, size),
   );
 }
-export async function connect(show: (r: Report) => void) {
+export async function connect(show: (r: Report, demoEn?: Report) => void) {
   const mode = document.querySelector("#mode")!;
+  const setMode = (ja: string, en: string) => {
+    mode.setAttribute("data-ja", ja);
+    mode.setAttribute("data-en", en);
+    mode.textContent = t(ja, en);
+  };
   const hash = new URLSearchParams(location.hash.slice(1)).get("s");
   if (import.meta.env.MODE === "static") {
     const r = await fetch("./trustle_wasm.wasm");
@@ -139,17 +159,34 @@ export async function connect(show: (r: Report) => void) {
       .exports as unknown as Wasm;
   }
   if (hash || wasm) {
-    mode.textContent = hash ? "共有された設計" : "ブラウザで確認中";
-    const source = hash ? await unpack(hash) : demo;
-    show(await localReport(source));
+    if (hash) setMode("共有された設計", "Shared design");
+    else setMode("ブラウザで確認中", "In browser");
+    if (hash) show(await localReport(await unpack(hash)));
+    else show(await localReport(demo), await localReport(englishDemo));
   } else {
     const live = new EventSource("./api/live");
-    live.onmessage = (e) => {
-      mode.textContent = "接続中";
-      show(JSON.parse(e.data));
+    let generation = 0;
+    let demoSource: string | undefined;
+    live.onmessage = async (e) => {
+      setMode("接続中", "Connected");
+      const next: Report = JSON.parse(e.data);
+      const id = ++generation;
+      if (!next.data.demo) {
+        demoSource = undefined;
+        return show(next);
+      }
+      // A reconnect repeats the same sample, even if the editor changed language.
+      if (next.data.source === demoSource) return;
+      // The native sample omits the last, unsafe password-reset action.
+      const safe = englishDemo.split("on reset_password ")[0];
+      const en = await localReport(safe).catch(() => undefined);
+      if (id === generation) {
+        if (en) demoSource = next.data.source;
+        show(next, en);
+      }
     };
     live.onerror = () => {
-      mode.textContent = "再接続しています…";
+      setMode("再接続しています…", "Reconnecting…");
     };
   }
 }

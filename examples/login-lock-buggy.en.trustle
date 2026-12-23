@@ -1,0 +1,54 @@
+model login_lock "Sign-in and lockout after three failures"
+
+states {
+  logged_out "Signed out",
+  logged_in  "Signed in",
+  locked     "Locked"
+}
+
+initial logged_out
+
+var fail_count: int(0..3) = 0 "Consecutive failures"
+
+on password_ok "Correct password"
+  from logged_out
+  when fail_count < 3
+  -> logged_in
+  do fail_count = 0
+
+on password_ng "Wrong password"
+  from logged_out
+  when fail_count < 2
+  -> logged_out
+  do fail_count = fail_count + 1
+
+on password_ng_lock "Third failed attempt"
+  from logged_out
+  when fail_count == 2
+  -> locked
+  do fail_count = 3
+
+on logout "Sign out"
+  from logged_in
+  -> logged_out
+  do fail_count = 0
+
+on admin_unlock "Admin unlock"
+  from locked
+  -> logged_out
+  do fail_count = 0
+
+invariant no_login_when_max_fail "No sign-in after three failures":
+  fail_count == 3 => state != logged_in
+
+invariant locked_means_three_fails "A locked account must have three failures":
+  state == locked => fail_count == 3
+
+reachable can_login "Users can sign in":
+  state == logged_in
+
+reachable can_recover "Users can sign in again after lockout":
+  state == logged_in
+on reset_password "Auto-login on password reset"
+  from locked
+  -> logged_in

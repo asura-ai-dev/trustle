@@ -1,3 +1,5 @@
+import { stateLabel } from "./state-label";
+import { t } from "./i18n";
 import type { Model } from "./diagram";
 import { esc } from "./escape";
 import { arrange } from "./grid";
@@ -15,6 +17,18 @@ function lines(s: string, limit: number, maxRows = 2) {
     limit,
     Math.ceil(size / Math.min(maxRows, Math.ceil(size / limit))),
   );
+  // Prefer word boundaries when the full label fits on the available lines.
+  if (/^[ -~]+$/.test(s) && s.includes(" ")) {
+    const words = s.split(" ");
+    const rows = [words[0]];
+    for (const word of words.slice(1)) {
+      const i = rows.length - 1;
+      if (textWidth(rows[i] + " " + word) <= limit) rows[i] += " " + word;
+      else rows.push(word);
+    }
+    if (rows.length <= maxRows && rows.every((row) => textWidth(row) <= limit))
+      return rows;
+  }
   const rows = [""];
   for (const c of s) {
     const i = rows.length - 1;
@@ -288,11 +302,13 @@ export function drawDiagram(
         s.terminal ? "is-terminal" : "",
         i >= m.states.length ? "is-removed" : added ? "is-added" : "",
       ].join(" ");
-      const rows = lines(s.label, small ? 8 : 13);
+      const fitted = stateLabel(s.label, w - 20, small ? 25 : 15, 2, 600);
+      const rows = fitted?.lines ?? lines(s.label, small ? 8 : 13);
+      const font = fitted ? ` style="font-size:${fitted.font}px"` : "";
       return `<g class="svg-node ${cls}" data-node="${esc(s.id)}" tabindex="0" role="button" aria-label="${esc(s.label)}" aria-describedby="floatingTip">
       <rect class="node-box" x="${x - w / 2}" y="${y - h / 2}" width="${w}" height="${h}" rx="13" filter="url(#paper-shadow)"/>
       ${initial ? `<rect class="node-inner" x="${x - w / 2 + 5}" y="${y - h / 2 + 5}" width="${w - 10}" height="${h - 10}" rx="9"/>` : ""}
-      <text class="node-label" text-anchor="middle">${rows.map((line, k) => `<tspan x="${x}" y="${y + (small ? 9 : 5.5) + (k - (rows.length - 1) / 2) * (small ? 30 : 19)}">${esc(line)}</tspan>`).join("")}</text></g>`;
+      <text class="node-label"${font} text-anchor="middle">${rows.map((line, k) => `<tspan x="${x}" y="${y + (small ? 9 : 5.5) + (k - (rows.length - 1) / 2) * (small ? 30 : 19)}">${esc(line)}</tspan>`).join("")}</text></g>`;
     })
     .join("");
   const edgesHtml = links
@@ -317,7 +333,7 @@ export function drawDiagram(
     })
     .join("");
   wrap.innerHTML = `
-    <svg class="diagram-svg" id="diagramSvg" viewBox="0 0 ${width} ${height}" role="group" aria-label="${esc(m.title)} の流れ図">
+    <svg class="diagram-svg" id="diagramSvg" viewBox="0 0 ${width} ${height}" role="group" aria-label="${esc(m.title)} ${t("の流れ図", "flow diagram")}">
       <defs>
         <filter id="paper-shadow" x="-10%" y="-12%" width="120%" height="132%">
           <feDropShadow dx="0" dy="2.5" stdDeviation="3" flood-color="#231914" flood-opacity="0.08" />

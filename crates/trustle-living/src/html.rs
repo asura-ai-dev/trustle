@@ -39,7 +39,7 @@ fn badges(d: &Design, v: &Version, s: &State) -> (Value, Value) {
             detail.push_str(item["summary_ja"].as_str().unwrap_or_default())
         }
     }
-    let check = json!({"tone":tone,"passed":tone=="ok","label":label,"detail":detail});
+    let check = json!({"tone":tone,"passed":tone=="ok","label":label,"detail":detail,"status":c["status"],"diagnostics":c["diagnostics"]});
     let (tone, label, detail) = match d.proof.as_str() {
         _ if !latest => (
             "neutral",
@@ -77,7 +77,7 @@ fn badges(d: &Design, v: &Version, s: &State) -> (Value, Value) {
     };
     (
         check,
-        json!({"tone":tone,"label":label,"detail":detail,"proved":tone=="ok","needsAttention":tone!="ok"||d.working!="clean"}),
+        json!({"tone":tone,"label":label,"detail":detail,"status":if latest {d.proof.as_str()}else{"past"},"lastVersion":s.proof.last.as_ref().map(|p|p.v),"proved":tone=="ok","needsAttention":tone!="ok"||d.working!="clean"}),
     )
 }
 
@@ -127,7 +127,7 @@ pub(super) fn render(
             };
             versions.push(json!({
                 "v":v.v, "title":m.title, "date":date(&v.at), "summary":summary,
-                "diffTitle":title, "diffNotes":v.summary_ja, "diff":diff,
+                "note":v.note,"diffTitle":title, "diffNotes":v.summary_ja, "diff":diff,
                 "provedInThisVersion":v.proved, "statesChecked":v.check["states_checked"],
                 "verified":v.check["verified"], "notVerified":pending,
                 "checkStatus":check, "proofStatus":proof,
@@ -152,13 +152,14 @@ pub(super) fn render(
             "ok"
         };
         designs.push(json!({"id":d.id,"slug":d.slug,"title":latest["title"],"subtitle":d.path,"latestVersion":d.version,"updated":date(&d.updated_at),
-            "tone":tone,"workingNote":working,"checkStatus":latest["checkStatus"],"proofStatus":latest["proofStatus"],"versions":versions}));
+            "tone":tone,"workingNote":working,"working":d.working,"checkStatus":latest["checkStatus"],"proofStatus":latest["proofStatus"],"versions":versions}));
     }
     feed.sort_by(|a, b| b["at"].as_str().cmp(&a["at"].as_str()));
     feed.truncate(10);
     let data = json!({"meta":{"title":l.title,"repo":base.parent().and_then(Path::file_name).and_then(|s|s.to_str()),"updatedAt":date(&l.updated_at),"revision":digest},"designs":designs,"recentUpdates":feed});
     let page = TEMPLATE
         .replace("/*LIVING_DIGEST*/", digest)
+        .replace("/*LOCALE*/", include_str!("../../../web/locale.js"))
         .replace("/*LIVING_JS*/", SCRIPT)
         .replace("/*LIVING_DATA*/", &data.to_string().replace('<', "\\u003c"));
     Ok((page, data))
@@ -177,7 +178,7 @@ pub(super) struct Preview {
     flows: Vec<Value>,
 }
 impl Preview {
-    const SCHEMA: u8 = 1;
+    const SCHEMA: u8 = 2;
 
     pub(super) fn valid_for(&self, v: &Version) -> bool {
         self.schema == Self::SCHEMA && self.ir_hash == v.ir_hash
@@ -244,32 +245,50 @@ fn promise(m: &SpecIr, rule: &trustle_core::Rule) -> Value {
 
 fn flows(m: &SpecIr) -> Vec<Value> {
     let mut flows = vec![];
-    for (label, path) in trustle_check::representative_paths(m) {
+    for (label, label_en, path) in trustle_check::localized_paths(m) {
         let mut steps = vec![json!({
             "node":m.initial, "label":m.state_label(&m.initial),
-            "action":"はじまり", "note":"ここから始まります。"
+            "action":"はじまり","actionEn":"Start","noteEn":"The flow starts here.", "note":"ここから始まります。"
         })];
         for i in path {
             let t = &m.transitions[i];
             let dest = m.states.iter().find(|s| s.id == t.to).unwrap();
-            let note = if let Some(note) = &dest.note {
-                note.split_inclusive('。').next().unwrap_or(note).to_owned()
+            let (note, note_en) = if let Some(note) = &dest.note {
+                (
+                    note.split_inclusive('。').next().unwrap_or(note).to_owned(),
+                    note.clone(),
+                )
             } else if dest.terminal {
-                "ここで流れが終わります。".into()
+                (
+                    "ここで流れが終わります。".to_owned(),
+                    "The flow ends here.".to_owned(),
+                )
             } else if let Some(effect) = t.effects.first() {
-                format!("「{}」を更新します。", m.variable(&effect.var).label)
+                (
+                    format!("「{}」を更新します。", m.variable(&effect.var).label),
+                    format!("Update “{}”.", m.variable(&effect.var).label),
+                )
             } else if t.from == t.to {
-                "同じ状態にとどまります。".into()
+                (
+                    "同じ状態にとどまります。".to_owned(),
+                    "Stay in the same state.".to_owned(),
+                )
             } else if t.to == m.initial {
-                "最初の状態に戻ります。".into()
+                (
+                    "最初の状態に戻ります。".to_owned(),
+                    "Return to the initial state.".to_owned(),
+                )
             } else {
-                format!("「{}」から移ります。", m.state_label(&t.from))
+                (
+                    format!("「{}」から移ります。", m.state_label(&t.from)),
+                    format!("Move from “{}”.", m.state_label(&t.from)),
+                )
             };
             steps.push(json!({
-                "node":t.to, "via":i, "label":dest.label, "action":t.label, "note":note
+                "node":t.to, "via":i, "label":dest.label, "action":t.label, "note":note,"noteEn":note_en
             }));
         }
-        flows.push(json!({"label":label,"steps":steps}));
+        flows.push(json!({"label":label,"labelEn":label_en,"steps":steps}));
     }
     flows
 }
@@ -302,6 +321,16 @@ invariant common "共通": !y"#,
         let p = promise(&m, &m.invariants[2]);
         assert_eq!(p["related_states"], json!([]));
         assert_eq!(p["related_transitions"], json!([]));
+    }
+
+    #[test]
+    fn generated_flow_labels_keep_both_languages() {
+        let m=parse(r#"model test "Test" states { a "Start", b "Done" } initial a terminal b on finish "Finish" from a -> b"#).unwrap();
+        let f = &flows(&m)[0];
+        assert_eq!(f["label"], "Doneまで");
+        assert_eq!(f["labelEn"], "To Done");
+        assert_eq!(f["steps"][0]["actionEn"], "Start");
+        assert_eq!(f["steps"][1]["noteEn"], "The flow ends here.");
     }
 
     #[test]

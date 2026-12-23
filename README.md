@@ -30,7 +30,7 @@ stateDiagram-v2
 `trustle check` reports that four actions (wrong, wrong, wrong, reset) break the promise "never logged in after three failures", and returns each step so the AI can fix it.
 
 > [!NOTE]
-> The browser UI, CLI messages and bundled skills are currently in Japanese. JSON keys, diagnostic codes and MCP tool names are in English.
+> Both browser views default to Japanese if your browser's preferred language is Japanese, and to English otherwise. Use the EN/JA button in the header to save your preference, or add `?lang=en` or `?lang=ja` to the URL to override it. CLI messages and bundled skills are in Japanese. JSON keys, diagnostic codes and MCP tool names are in English.
 
 ## Quickstart: try it in 30 seconds
 

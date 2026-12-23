@@ -367,7 +367,12 @@ pub async fn start(
     let watch_file = if watch { project_file.clone() } else { None };
     let can_save = watch_file.is_some() && !addr.ip().is_unspecified();
     let last = Ok(source.unwrap_or_else(|| LOGIN.to_string()));
-    let (tx, latest) = watch::channel(Arc::new(snapshot(last.clone(), can_save)));
+    let mut initial = snapshot(last.clone(), can_save);
+    // Never substitute a user's design, even if it matches a bundled example.
+    if !has_file && initial_options.is_none() {
+        initial["data"]["demo"] = json!(true);
+    }
+    let (tx, latest) = watch::channel(Arc::new(initial));
     let session = Arc::new(Mutex::new(Session {
         path: watch_file.clone(),
         last,

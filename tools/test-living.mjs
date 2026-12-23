@@ -1,3 +1,4 @@
+import { matrix } from "./test-i18n.mjs";
 // Run after cargo build --release -p trustle-cli with Playwright on NODE_PATH.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -46,7 +47,7 @@ const names = sourceDir
   : ["a.trustle", "b.trustle"];
 const slug = names[0].slice(0, -8);
 const first = join(root, names[0]);
-let server, browser;
+let server, browser, english;
 try {
   if (sourceDir) {
     for (const n of names) copyFileSync(join(sourceDir, n), join(root, n));
@@ -102,6 +103,59 @@ try {
   assert.equal(new URL(page.url()).pathname, "/d/" + slug);
   await page.close();
   console.log("SSE v2 → v3 OK");
+  const done = once(server, "exit");
+  server.kill();
+  await done;
+  // Use a separate ledger so no Japanese fixture can appear in the tabs or history.
+  english = mkdtempSync(join(tmpdir(), "trustle-english-"));
+  const settings = {
+    ...opts,
+    cwd: english,
+    env: { ...opts.env, HOME: english },
+  };
+  const file = join(english, "review.trustle");
+  const source = `model review "Review"
+states { a "Waiting for manager approval" files ["src/review.rs"], b "Waiting for approval", c "Approved and paid out" }
+initial a
+terminal c
+var sent: bool = false "Submitted"
+on submit "Submit" from a -> b do sent = true
+on approve "Approve" from b -> c
+invariant valid "Approved requests were submitted": state == c => sent`;
+  writeFileSync(file, source);
+  execFileSync(binary, ["living", "init"], settings);
+  writeFileSync(file, source.replace('"Submit"', '"Send for review"'));
+  execFileSync(binary, ["living", "build"], settings);
+  server = spawn(binary, ["living", "serve", "--port", "0"], settings);
+  const [address] = await once(
+    createInterface({ input: server.stdout }),
+    "line",
+    { signal: AbortSignal.timeout(10000) },
+  );
+  await matrix(browser, address, "living");
+  for (const width of [1100, 390]) {
+    const view = await browser.newPage({ viewport: { width, height: 900 } });
+    await view.goto(address + "?lang=en");
+    for (const label of [
+      "Waiting for manager approval",
+      "Waiting for approval",
+      "Approved and paid out",
+    ]) {
+      const node = view.locator(`.svg-node[aria-label="${label}"]`);
+      await node.waitFor();
+      const rows = await node.locator(".node-label tspan").allTextContents();
+      assert.equal(rows.join(" "), label);
+      assert(
+        await node.evaluate(
+          (g) =>
+            g.querySelector(".node-label").getBBox().width <=
+            g.querySelector(".node-box").width.baseVal.value,
+        ),
+      );
+    }
+    await view.close();
+    console.log("Living state labels fit at word boundaries", width);
+  }
 } finally {
   try {
     await browser?.close();
@@ -111,6 +165,7 @@ try {
       server.kill();
       await exit;
     }
+    if (english) rmSync(english, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
   }
 }
@@ -183,6 +238,7 @@ async function check(browser, url, width, theme) {
   const mobile = width === 390;
   const reduce = theme === "dark";
   const page = await browser.newPage({
+    locale: "ja-JP",
     viewport: { width, height: 900 },
     hasTouch: mobile,
     isMobile: mobile,

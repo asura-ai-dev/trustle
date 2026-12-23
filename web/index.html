@@ -7,7 +7,9 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 30'%3E%3Cpath d='M3 5h24l-4 7h-5v14h-6V12H7Z' fill='%2308786e'/%3E%3C/svg%3E"
     />
-    <title>Trustle | 設計の確認</title>
+    <script>/*LOCALE*/</script>
+    <style>html:not(.ready) body {visibility:hidden}</style>
+    <title>Trustle</title>
   </head>
   <body>
     <header>
@@ -17,10 +19,11 @@
             <path d="M3 5h24l-4 7h-5v14h-6V12H7Z" fill="currentColor" /></svg
           >Trustle</strong
         >
-        <span id="mode"></span><button id="share">リンクをコピー</button>
+        <span id="mode"></span><button id="share" disabled></button>
+        <button id="themeBtn"></button><button id="langBtn"></button>
       </div>
     </header>
-    <main class="wrap" id="app"><p>設計を読み込んでいます…</p></main>
+    <main class="wrap" id="app"><p data-ja="設計を読み込んでいます…" data-en="Loading design…"></p></main>
     <div id="notice" role="status"></div>
     <script type="module" src="./src/main.ts"></script>
   </body>

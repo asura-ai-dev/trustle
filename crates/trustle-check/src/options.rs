@@ -71,6 +71,7 @@ fn rules_changed(a: &[Rule], b: &[Rule]) -> bool {
 // Keep the complete lists in the diff and only a few examples in the preview.
 fn summarize<'a>(
     summary: &mut Vec<String>,
+    english: &mut Vec<String>,
     kind: &str,
     action: &str,
     mut labels: impl Iterator<Item = &'a str>,
@@ -92,6 +93,32 @@ fn summarize<'a>(
     if more > 0 {
         names.push_str(&format!("ほか{more}件"));
     }
+    let noun = match kind {
+        "操作" => "action",
+        "状態" => "state",
+        "変数" => "variable",
+        "守る約束" => "invariant",
+        _ => unreachable!(),
+    };
+    let verb = match action {
+        "追加" => "Add",
+        "削除" => "Remove",
+        "変更" => "Change",
+        _ => unreachable!(),
+    };
+    let plural = if second.is_some() || more > 0 {
+        "s"
+    } else {
+        ""
+    };
+    let mut line = format!("{verb} {noun}{plural} “{first}”");
+    if let Some(label) = second {
+        line.push_str(&format!(", “{label}”"));
+    }
+    if more > 0 {
+        line.push_str(&format!(" and {more} more"));
+    }
+    english.push(line);
     summary.push(format!("{kind}{names}を{action}します"));
 }
 
@@ -165,6 +192,7 @@ fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
     let mut added = vec![];
     let mut changed = vec![];
     let mut summary = vec![];
+    let mut english = vec![];
     let remaining = after["errors"].as_u64().unwrap();
 
     let mut added_invariants = vec![];
@@ -186,6 +214,7 @@ fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
     let mut promises = |rules: Vec<&Rule>, action| {
         summarize(
             &mut summary,
+            &mut english,
             "守る約束",
             action,
             rules.iter().map(|rule| rule.label.as_str()),
@@ -205,11 +234,14 @@ fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
         before["errors"].as_u64().unwrap().saturating_sub(remaining)
     };
     if reachables_changed {
+        english.push("Reachability goals change. Review the new requirements.".into());
         summary.push("到達したい目標が変わります（前提の変更に注意）".to_owned());
     }
     if after["status"] == "incomplete" {
+        english.push("The search stopped early. The fix is unconfirmed.".into());
         summary.push("探索が途中のため、解消したかは未確認です".to_owned());
     } else if resolved > 0 {
+        english.push(format!("Errors resolved: {resolved}"));
         summary.push(format!("赤い抜け道 {resolved} 件が解消します"));
     }
 
@@ -220,6 +252,7 @@ fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
     ] {
         summarize(
             &mut summary,
+            &mut english,
             "状態",
             action,
             ids.iter().map(|id| model.state_label(id)),
@@ -235,25 +268,35 @@ fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
             continue;
         };
         let mut fields = vec![];
+        let mut fields_en = vec![];
         if old.kind != v.kind {
             fields.push("型");
+            fields_en.push("type");
         }
         if old.init != v.init {
             fields.push("初期値");
+            fields_en.push("initial value");
         }
         if (old.min, old.max) != (v.min, v.max) {
             fields.push("範囲");
+            fields_en.push("range");
         }
         if !fields.is_empty() || old.label != v.label {
             changed_vars.push(&v.id);
             if changed_vars.len() == 1 {
                 if old.label != v.label {
+                    english.push(format!("Rename variable “{}” to “{}”", old.label, v.label));
                     summary.push(format!(
                         "変数「{}」の名前を「{}」に変更します",
                         old.label, v.label
                     ));
                 }
                 if !fields.is_empty() {
+                    english.push(format!(
+                        "Change the {} for “{}”",
+                        fields_en.join(" and "),
+                        v.label
+                    ));
                     summary.push(format!(
                         "変数「{}」の{}が変わります",
                         v.label,
@@ -272,19 +315,24 @@ fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
     for (model, ids, action) in [(b, &added_vars, "追加"), (a, &removed_vars, "削除")] {
         summarize(
             &mut summary,
+            &mut english,
             "変数",
             action,
             ids.iter().map(|id| model.variable(id).label.as_str()),
         );
     }
     if changed_vars.len() > 1 {
+        english.push(format!(
+            "Other variables changed: {}",
+            changed_vars.len() - 1
+        ));
         summary.push(format!(
             "ほか{}件の変数も変わります",
             changed_vars.len() - 1
         ));
     }
 
-    let mut examples: Vec<(String, usize)> = vec![];
+    let mut examples: Vec<(String, String, usize)> = vec![];
     let mut other_changes = 0;
     for (j, t) in b.transitions.iter().enumerate() {
         let Some(i) = pairs[j] else {
@@ -293,7 +341,13 @@ fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
         };
         let s = &a.transitions[i];
         let mut changes = vec![];
+        let mut changes_en = vec![];
         if s.from != t.from {
+            changes_en.push(format!(
+                "origin from “{}” to “{}”",
+                a.state_label(&s.from),
+                b.state_label(&t.from)
+            ));
             changes.push(format!(
                 "出発元が「{}」から「{}」に",
                 a.state_label(&s.from),
@@ -301,6 +355,11 @@ fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
             ))
         }
         if s.to != t.to {
+            changes_en.push(format!(
+                "destination from “{}” to “{}”",
+                a.state_label(&s.to),
+                b.state_label(&t.to)
+            ));
             changes.push(format!(
                 "行き先が「{}」から「{}」に",
                 a.state_label(&s.to),
@@ -308,12 +367,15 @@ fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
             ))
         }
         if s.guard != t.guard {
+            changes_en.push("guard".into());
             changes.push("実行条件が".into())
         }
         if s.effects != t.effects {
+            changes_en.push("variable updates".into());
             changes.push("操作後の値が".into())
         }
         if s.label != t.label {
+            changes_en.push("label".into());
             changes.push("名前が".into())
         }
         if changes.is_empty() {
@@ -324,10 +386,14 @@ fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
             t.label,
             changes.join("変わり、")
         );
-        if let Some((_, count)) = examples.iter_mut().find(|(text, _)| *text == line) {
+        if let Some((_, _, count)) = examples.iter_mut().find(|(text, _, _)| *text == line) {
             *count += 1;
         } else if examples.len() < 2 {
-            examples.push((line, 1));
+            examples.push((
+                line,
+                format!("Change “{}” — {}", t.label, changes_en.join(", ")),
+                1,
+            ));
         } else {
             other_changes += 1;
         }
@@ -337,10 +403,12 @@ fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
             "guard_changed":s.guard!=t.guard,"effects_changed":s.effects!=t.effects}),
         );
     }
-    for (mut line, count) in examples {
+    for (mut line, mut en, count) in examples {
         if count > 1 {
+            en.push_str(&format!(" ({count} transitions)"));
             line.push_str(&format!("（{count}か所）"));
         }
+        english.push(en);
         summary.push(line);
     }
     let removed: Vec<_> = a
@@ -353,15 +421,18 @@ fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
     for (edges, action) in [(&added, "追加"), (&removed, "削除")] {
         summarize(
             &mut summary,
+            &mut english,
             "操作",
             action,
             edges.iter().filter_map(|edge| edge["label"].as_str()),
         );
     }
     if other_changes > 0 {
+        english.push(format!("Other actions changed: {other_changes}"));
         summary.push(format!("ほか{other_changes}件の操作も変わります"));
     }
     if summary.is_empty() {
+        english.push("No changes to states or actions".into());
         summary.push("図の状態と操作に変更はありません".into())
     }
     json!({"added_states":added_states,"removed_states":removed_states,"changed_states":changed_states,
@@ -369,7 +440,7 @@ fn compare(a: &SpecIr, b: &SpecIr, before: &Value, after: &Value) -> Value {
         "added_invariants":added_invariants,"removed_invariants":removed_invariants,"changed_invariants":changed_invariants,
         "invariants_changed":invariants_changed,"reachables_changed":reachables_changed,
         "added_transitions":added,"removed_transitions":removed,"changed_transitions":changed,
-        "resolved_errors":resolved,"remaining_errors":remaining,"summary_ja":summary})
+        "resolved_errors":resolved,"remaining_errors":remaining,"summary_ja":summary,"summary_en":english})
 }
 
 fn evaluate_set(
@@ -437,10 +508,14 @@ fn evaluate_set(
         {
             continue;
         }
-        if p.label.trim().is_empty() {
+        let default_label = p.label.trim().is_empty();
+        if default_label {
             p.label = format!("案 {}", (b'A' + options.len() as u8) as char)
         }
         let mut v = json!(p);
+        if default_label {
+            v["label_en"] = json!(format!("Option {}", (b'A' + options.len() as u8) as char));
+        }
         v["diff"] = compare(&base, &m, &before, &check);
         v["check"] = check;
         options.push(v);
@@ -559,6 +634,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn english_diff_preserves_user_labels() {
+        let base = parse(
+            r#"model m "Test" states { a "Start", b "Done" } initial a on go "Go" from a -> b"#,
+        )
+        .unwrap();
+        let mut candidate = base.clone();
+        candidate.transitions[0].to = "a".into();
+        let d = diff(&base, &candidate);
+        assert_eq!(
+            d["summary_en"],
+            json!(["Change “Go” — destination from “Done” to “Start”"])
+        );
+        assert_eq!(
+            d["summary_ja"],
+            json!(["操作「Go」の行き先が「Done」から「Start」に変わります"])
+        );
+    }
+
+    #[test]
     fn details_change_only_the_annotated_states() {
         let base = parse(LOGIN).unwrap();
         let mut candidate = base.clone();
@@ -573,9 +667,17 @@ mod tests {
     #[test]
     fn summary_uses_the_first_two_distinct_labels_in_order() {
         let mut summary = vec![];
-        summarize(&mut summary, "状態", "追加", ["A", "B", "C"].into_iter());
+        let mut english = vec![];
         summarize(
             &mut summary,
+            &mut english,
+            "状態",
+            "追加",
+            ["A", "B", "C"].into_iter(),
+        );
+        summarize(
+            &mut summary,
+            &mut english,
             "操作",
             "削除",
             ["A", "A", "B", "C"].into_iter(),
